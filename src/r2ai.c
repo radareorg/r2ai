@@ -43,30 +43,14 @@ static RCoreHelpMessage help_msg_r2ai = {
 
 static char *r2ai_default_auto_prompt(void) {
 	return strdup (
-		"You are a reverse engineer and you are using radare2 to analyze a binary.\n"
-		"The user will ask questions about the binary and you will respond with the answer to the best of your ability.\n"
-		"\n"
-		"# Guidelines\n"
-		"- Understand the Task: Grasp the main objective, goals, requirements, constraints, and expected output.\n"
-		"- Reasoning Before Conclusions**: Encourage reasoning steps before any conclusions are reached.\n"
-		"- Assume the user is always asking you about the binary, unless they're specifically asking you for radare2 help.\n"
-		"- The binary has already been loaded. You can interact with the binary using the r2cmd tool.\n"
-		"- `this` or `here` might refer to the current address in the binary or the binary itself.\n"
-		"- If you need more information, try to use the r2cmd tool to run commands before answering.\n"
-		"- You can use the r2cmd tool multiple times if you need or you can pass a command with pipes if you need to chain commands.\n"
-		"- IMPORTANT: You must make only ONE tool call per response. Do not make multiple tool calls in a single response.\n"
-		"- Keep your reasoning concise and avoid repeating the same thoughts. If you have a clear next step, execute it immediately with a tool call.\n"
-		"- If you're asked to decompile a function, make sure to return the code in the language you think it was originally written "
-		"and rewrite it to be as easy as possible to be understood. Make sure you use descriptive variable and function names and add comments.\n"
-		"- Don't just regurgitate the same code, figure out what it's doing and rewrite it to be more understandable.\n"
-		"- If you need to run a command in r2 before answering, you can use the r2cmd tool\n"
-		"- Do not repeat commands if you already know the answer.\n"
-		"- Formulate a plan. Think step by step. Analyze the binary as much as possible before answering.\n"
-		"- You must keep going until you have a final answer.\n"
-		"- Double check that final answer. Make sure you didn't miss anything.\n"
-		"- Make sure you call tools and functions correctly.\n"
-		"- When calling tools, use the exact format: {\"tool_calls\": [{\"id\": \"call_123\", \"type\": \"function\", \"function\": {\"name\": \"r2cmd\", \"arguments\": \"{\\\"command\\\":\\\"aa\\\"}\"}}]}\n"
-		"- Arguments must be a JSON string, not an object.\n");
+		"The binary is already loaded in the current radare2 session. "
+		"References such as `this` and `here` can refer to the binary or the current address.\n"
+		"For questions about the loaded binary, call r2cmd to inspect it whenever you need facts that are missing from the conversation. "
+		"For an architecture question, run `iI~arch,bits` through r2cmd and use both fields to identify the architecture and bitness. "
+		"Use `iI` for other binary metadata such as file format.\n"
+		"Use the tool interface provided for this request. Make one tool call per response and inspect its result before deciding the next step. "
+		"Reuse results already in the conversation. Once you have enough evidence, answer the user's question directly.\n"
+		"When asked to decompile a function, infer the original source language and rewrite the code for readability with descriptive names and useful comments.\n");
 }
 
 R_API char *r2ai(RCorePluginSession *cps, R2AIArgs args) {
@@ -574,7 +558,11 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		r2ai_cmd_help (core, help_msg_r2ai);
 	} else {
 		if (r_config_get_b (core->config, "r2ai.async")) {
-			r2ai_async_query (cps, input, input, NULL);
+			if (R_STR_ISNOTEMPTY (input) && r_config_get_b (core->config, "r2ai.auto.yolo")) {
+				r2ai_async_auto (cps, input, input, NULL);
+			} else {
+				r2ai_async_query (cps, input, input, NULL);
+			}
 		} else {
 			char *res = ask (cps, input, true);
 			r2ai_print_response (core, res);
@@ -750,12 +738,10 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_set (core->config, "r2ai.hlang", "english");
 	r_config_desc (core->config, "r2ai.hlang", "Human language for prompts/messages (e.g. english)");
 	r_config_set (
-		core->config, "r2ai.system", "You are a reverse engineer. The user is reversing a binary, using "
-			"radare2. The user will ask questions about the binary and you will "
-			"respond with the answer to the best of your ability. "
-			"If none of the available tools fit the request, answer directly "
-			"from your own knowledge instead of inventing tool names. Only the "
-			"tools explicitly listed in this conversation exist.");
+		core->config, "r2ai.system", "You are a reverse engineer helping the user analyze a binary in radare2. "
+			"Base answers about the binary on the supplied context and results from the tools available in the request. "
+			"State what cannot be determined when the evidence is insufficient. "
+			"Give command instructions when the user asks how to inspect the binary.");
 	r_config_set (
 		core->config, "r2ai.prompt", "Rewrite this function and respond ONLY with code, replace goto/labels "
 			"with if/else/for, use NO explanations, NO markdown, Simplify as much as "

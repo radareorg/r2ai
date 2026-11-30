@@ -115,7 +115,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.http.headers | Extra HTTP headers to inject in every provider request. One per line, '\n' separated, e.g. `Authorization: Bearer x\nUser-Agent: r2ai/1.0`. Defaults to `R2AI_HEADERS`. |
 
 
-With both `r2ai.async` and `r2ai.auto.yolo` enabled, radare2 runs pending tools without prompting when it processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With yolo disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
+With both `r2ai.async` and `r2ai.auto.yolo` enabled, `r2ai <question>` starts an auto task with access to radare2 tools. Pending tools run without prompting when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With yolo disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
 
 ## Example
 
