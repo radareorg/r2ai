@@ -29,7 +29,7 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -qj", "list available query prompts in JSON",
 	"r2ai", " -q [name] (inst)", "run predefined prompt with optional instructions",
 	"r2ai", " -r", "enter the chat repl",
-	"r2ai", " -s[?ijynak*]", "async task queue: list, show, interact, approve, decline, kill (see r2ai -s?)",
+	"r2ai", " -s[?ijqynak*]", "async task queue: list, show, interact, approve, decline, kill (see r2ai -s?)",
 	"r2ai", " -L", "show chat logs (See -Lj for json)",
 	"r2ai", " -C", "compact conversation history",
 	"r2ai", " -LR", "create a log report",
@@ -299,20 +299,18 @@ R_IPI void r2ai_print_response(RCore *core, const char *text) {
 	if (!text) {
 		return;
 	}
+	char *md = NULL;
 #if R2_VERSION_NUMBER >= 60106
 	if (r_config_get_b (core->config, "r2ai.markdown")) {
-		char *md = r_core_md2txt (core, text, false);
-		if (md) {
-			r_cons_print (core->cons, md);
-			if (!r_str_endswith (md, "\n")) {
-				r_cons_newline (core->cons);
-			}
-			free (md);
-			return;
-		}
+		md = r_core_md2txt (core, text, false);
 	}
 #endif
-	r_cons_println (core->cons, text);
+	const char *out = md? md: text;
+	r_cons_print (core->cons, out);
+	if (!r_str_endswith (out, "\n")) {
+		r_cons_newline (core->cons);
+	}
+	free (md);
 }
 
 static void cmd_r2ai_repl(RCorePluginSession *cps) {

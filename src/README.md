@@ -117,6 +117,8 @@ These can be set with `r2ai -e <keyname>=<value>`
 
 With both `r2ai.async` and `r2ai.auto.yolo` enabled, `r2ai <question>` starts an auto task with access to radare2 tools. Pending tools run without prompting when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With yolo disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
 
+Use `r2ai-sq` or `r2ai -sq` to display only the captured output of async tasks. Text views render Markdown when `r2ai.markdown=true`. The JSON view (`r2ai -sj`) returns the original text.
+
 ## Example
 
 - Get the [substitute example binary](https://github.com/radareorg/r2ai/tree/master/examples)
