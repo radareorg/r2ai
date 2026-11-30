@@ -12,6 +12,7 @@ static const char *state_name(R2AITaskState s) {
 	case R2AI_TASK_RUNNING: return "running";
 	case R2AI_TASK_WAIT_APPROVE: return "wait-approve";
 	case R2AI_TASK_WAIT_INPUT: return "wait-input";
+	case R2AI_TASK_RUN_TOOL: return "run-tool";
 	case R2AI_TASK_COMPLETE: return "complete";
 	case R2AI_TASK_ERROR: return "error";
 	case R2AI_TASK_CANCELLED: return "cancelled";
@@ -30,13 +31,12 @@ static void task_unlock(R2AITask *t) {
 	r_th_lock_leave (t->lock);
 }
 
-static bool task_is_live_locked(const R2AITask *t) {
-	R2AITaskState s = t->state;
-	return s == R2AI_TASK_PENDING || s == R2AI_TASK_RUNNING || s == R2AI_TASK_WAIT_APPROVE || s == R2AI_TASK_WAIT_INPUT;
-}
-
 static bool is_done(R2AITaskState st) {
 	return st == R2AI_TASK_COMPLETE || st == R2AI_TASK_ERROR || st == R2AI_TASK_CANCELLED;
+}
+
+static bool task_is_live_locked(const R2AITask *t) {
+	return !is_done (t->state);
 }
 
 static R2AITaskQueue *queue(RCorePluginSession *cps) {
@@ -219,6 +219,11 @@ static bool wait_tool(R2AITask *t, const R2AI_ToolCall *tc) {
 	t->state = R2AI_TASK_WAIT_APPROVE;
 	task_unlock (t);
 
+	/* The interactive command loop can service this on its next pass. */
+	RConfig *config = t->llm_core->config;
+	if (!t->sandboxed && r_config_get_b (config, "scr.interactive") && r_config_get_b (config, "r2ai.auto.yolo")) {
+		r_core_cmd_queue (t->cps->core, "r2ai -sA");
+	}
 	r_th_sem_wait (t->gate);
 
 	task_lock (t);
@@ -329,6 +334,8 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	RCore *core = cps->core;
 	R2AITask *t = R_NEW0 (R2AITask);
 	t->cps = cps;
+	t->submit_config = core->config;
+	t->sandboxed = r_sandbox_enable (false);
 	/* Snapshot on the main thread, before it can mutate the shared core.
 	 * Only config is owned; providers borrow the remaining session fields. */
 	t->llm_core = R_NEW (RCore);
@@ -398,20 +405,22 @@ R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 	return submit (cps, R2AI_TASK_AUTO, title, query, sysp, worker_auto);
 }
 
-static void purge_finished(RCorePluginSession *cps);
+static void drop_task_locked(R2AITaskQueue *q, R2AITask *t);
 
 static void show_task_list(RCorePluginSession *cps, bool json) {
 	RCore *core = cps->core;
 	R2AITaskQueue *q = queue (cps);
+	bool purge = r_config_get_b (core->config, "r2ai.async.purge");
 	queue_lock (q);
 	if (json) {
 		PJ *pj = r_core_pj_new (cps->core);
 		pj_o (pj);
 		pj_ka (pj, "tasks");
-		RListIter *it;
+		RListIter *it, *next;
 		R2AITask *t;
-		r_list_foreach (q->tasks, it, t) {
+		r_list_foreach_safe (q->tasks, it, next, t) {
 			task_lock (t);
+			bool drop = purge && is_done (t->state);
 			pj_o (pj);
 			pj_ki (pj, "id", t->id);
 			pj_ks (pj, "kind", kind_name (t->kind));
@@ -437,6 +446,9 @@ static void show_task_list(RCorePluginSession *cps, bool json) {
 			}
 			pj_end (pj);
 			task_unlock (t);
+			if (drop) {
+				drop_task_locked (q, t);
+			}
 		}
 		pj_end (pj);
 		pj_end (pj);
@@ -447,10 +459,11 @@ static void show_task_list(RCorePluginSession *cps, bool json) {
 		r_cons_printf (core->cons, "No async tasks\n");
 	} else {
 		r_cons_printf (core->cons, "%-4s %-6s %-13s %-4s  %s\n", "id", "kind", "state", "age", "title");
-		RListIter *it;
+		RListIter *it, *next;
 		R2AITask *t;
-		r_list_foreach (q->tasks, it, t) {
+		r_list_foreach_safe (q->tasks, it, next, t) {
 			task_lock (t);
+			bool drop = purge && is_done (t->state);
 			int age = (int) (time (NULL) - t->created);
 			const char *extra = "";
 			char *extrabuf = NULL;
@@ -465,10 +478,10 @@ static void show_task_list(RCorePluginSession *cps, bool json) {
 			print_block (core->cons, "output:\n", r_strbuf_get (t->output));
 			free (extrabuf);
 			task_unlock (t);
+			if (drop) {
+				drop_task_locked (q, t);
+			}
 		}
-	}
-	if (r_config_get_b (core->config, "r2ai.async.purge")) {
-		purge_finished (cps);
 	}
 	queue_unlock (q);
 }
@@ -520,30 +533,54 @@ static void drop_task_locked(R2AITaskQueue *q, R2AITask *t) {
 	r_list_delete_data (q->tasks, t);
 }
 
-static bool answer_wait_approve(RCorePluginSession *cps, R2AITask *t, bool approve, bool interactive) {
+static R2AITask *find_task_locked(R2AITaskQueue *q, int id) {
+	RListIter *it;
+	R2AITask *t;
+	r_list_foreach (q->tasks, it, t) {
+		if (t->id == id) {
+			return t;
+		}
+	}
+	return NULL;
+}
+
+typedef enum {
+	R2AI_TOOL_DECLINE,
+	R2AI_TOOL_APPROVE,
+	R2AI_TOOL_AUTO_APPROVE,
+} ToolDecision;
+
+static bool answer_wait_approve(RCorePluginSession *cps, int id, int step, ToolDecision decision, bool interactive) {
 	RCore *core = cps->core;
+	R2AITaskQueue *q = queue (cps);
+	queue_lock (q);
+	R2AITask *t = find_task_locked (q, id);
+	if (!t) {
+		queue_unlock (q);
+		return false;
+	}
 	task_lock (t);
-	if (t->state != R2AI_TASK_WAIT_APPROVE) {
+	if (t->state != R2AI_TASK_WAIT_APPROVE || t->steps != step) {
 		task_unlock (t);
+		queue_unlock (q);
 		return false;
 	}
 	char *tool_name = t->pending_tool_name? strdup (t->pending_tool_name): NULL;
 	char *tool_args = t->pending_tool_args? strdup (t->pending_tool_args): NULL;
+	t->state = R2AI_TASK_RUN_TOOL;
 	task_unlock (t);
+	queue_unlock (q);
 
+	bool approve = decision != R2AI_TOOL_DECLINE;
 	char *tool_output = NULL;
 	if (approve) {
-		bool old_yolo = r_config_get_b (core->config, "r2ai.auto.yolo");
-		r_config_set_b (core->config, "r2ai.auto.yolo", true);
-		R2AI_ToolResult tool_result = execute_tool (cps, tool_name, tool_args);
-		r_config_set_b (core->config, "r2ai.auto.yolo", old_yolo);
+		R2AI_ToolResult tool_result = r2ai_execute_approved_tool (cps, tool_name, tool_args, decision == R2AI_TOOL_AUTO_APPROVE);
 		tool_output = tool_result.output;
 		tool_result.output = NULL;
 		r2ai_tool_result_fini (&tool_result);
 		if (!tool_output) {
 			tool_output = strdup ("<no output>");
 		}
-		task_append_outputf (t, "\nTool result (%s):\n%s\n", tool_name? tool_name: "?", tool_output);
 		if (interactive) {
 			r_cons_printf (core->cons, Color_GREEN "tool result:" Color_RESET " %s\n", tool_output);
 		}
@@ -551,18 +588,27 @@ static bool answer_wait_approve(RCorePluginSession *cps, R2AITask *t, bool appro
 		tool_output = strdup ("<user declined to run tool>");
 		if (interactive) {
 			r_cons_printf (core->cons, "declined.\n");
-		} else {
-			task_append_output (t, "\nTool declined by user.\n");
 		}
 	}
 
-	task_lock (t);
-	free (t->tool_result);
-	t->tool_result = tool_output;
-	t->state = R2AI_TASK_RUNNING;
-	task_unlock (t);
-	r_th_sem_post (t->gate);
-
+	/* A tool can run another r2ai command, including one that kills this task. */
+	queue_lock (q);
+	t = find_task_locked (q, id);
+	if (t) {
+		task_lock (t);
+		if (approve) {
+			r_strbuf_appendf (t->output, "\nTool result (%s):\n%s\n", tool_name? tool_name: "?", tool_output);
+		} else if (!interactive) {
+			r_strbuf_append (t->output, "\nTool declined by user.\n");
+		}
+		t->tool_result = tool_output;
+		t->state = R2AI_TASK_RUNNING;
+		task_unlock (t);
+		r_th_sem_post (t->gate);
+	} else {
+		free (tool_output);
+	}
+	queue_unlock (q);
 	free (tool_name);
 	free (tool_args);
 	return true;
@@ -581,13 +627,19 @@ static void interact_once(RCorePluginSession *cps, int id) {
 	task_lock (t);
 	R2AITaskState st = t->state;
 	int tid = t->id;
+	int step = t->steps;
 	char *output = r_strbuf_drain_nofree (t->output);
 	char *err = t->error;
 	t->error = NULL;
 	char *tool_name = t->pending_tool_name? strdup (t->pending_tool_name): NULL;
 	char *tool_args = t->pending_tool_args? strdup (t->pending_tool_args): NULL;
 	R2AITaskKind kind = t->kind;
+	bool yolo = t->submit_config == core->config && t->sandboxed == r_sandbox_enable (false)
+		&& r_config_get_b (core->config, "r2ai.auto.yolo");
 	task_unlock (t);
+	if (is_done (st)) {
+		drop_task_locked (q, t);
+	}
 	queue_unlock (q);
 
 	r_cons_printf (core->cons, "\n" Color_BLUE "[async task %d | %s | %s]" Color_RESET "\n", tid, kind_name (kind), state_name (st));
@@ -598,16 +650,6 @@ static void interact_once(RCorePluginSession *cps, int id) {
 		free (err);
 	}
 
-	if (is_done (st)) {
-		/* Remove the task from the queue (join the thread on free). */
-		queue_lock (q);
-		drop_task_locked (q, t);
-		queue_unlock (q);
-		free (tool_name);
-		free (tool_args);
-		return;
-	}
-
 	if (st == R2AI_TASK_WAIT_APPROVE) {
 		r_cons_printf (core->cons, Color_YELLOW "pending tool:" Color_RESET " %s\n", tool_name? tool_name: "?");
 		if (tool_args) {
@@ -615,9 +657,8 @@ static void interact_once(RCorePluginSession *cps, int id) {
 		}
 		r_cons_flush (core->cons);
 
-		bool yolo = r_config_get_b (core->config, "r2ai.auto.yolo");
 		bool approve = yolo || r_cons_yesno (core->cons, 'y', "Run tool %s? (Y/n)", tool_name? tool_name: "?");
-		answer_wait_approve (cps, t, approve, true);
+		answer_wait_approve (cps, tid, step, approve? R2AI_TOOL_APPROVE: R2AI_TOOL_DECLINE, true);
 	}
 	free (tool_name);
 	free (tool_args);
@@ -627,12 +668,9 @@ static void interact_once(RCorePluginSession *cps, int id) {
 static R2AITask *lookup(RCorePluginSession *cps, int id) {
 	R2AITaskQueue *q = queue (cps);
 	queue_lock (q);
-	RListIter *it;
-	R2AITask *t;
-	r_list_foreach (q->tasks, it, t) {
-		if (t->id == id) {
-			return t;
-		}
+	R2AITask *t = find_task_locked (q, id);
+	if (t) {
+		return t;
 	}
 	queue_unlock (q);
 	r_cons_printf (cps->core->cons, "No task with id %d\n", id);
@@ -652,6 +690,7 @@ static void answer_by_id(RCorePluginSession *cps, int id, bool approve) {
 	}
 	task_lock (t);
 	bool wait_approve = t->state == R2AI_TASK_WAIT_APPROVE;
+	int step = t->steps;
 	task_unlock (t);
 	queue_unlock (q);
 
@@ -659,7 +698,7 @@ static void answer_by_id(RCorePluginSession *cps, int id, bool approve) {
 		r_cons_printf (core->cons, "Task %d is not waiting for approval\n", id);
 		return;
 	}
-	if (answer_wait_approve (cps, t, approve, false)) {
+	if (answer_wait_approve (cps, id, step, approve? R2AI_TOOL_APPROVE: R2AI_TOOL_DECLINE, false)) {
 		r_cons_printf (core->cons, "%s task %d\n", approve? "Approved": "Declined", id);
 	}
 }
@@ -752,7 +791,7 @@ static RCoreHelpMessage help_msg_r2ai_s = {
 	"r2ai", " -si <id>", "interactive: handle only task <id>",
 	"r2ai", " -sy <id>", "approve pending tool call for task <id>",
 	"r2ai", " -sn <id>", "decline pending tool call for task <id>",
-	"r2ai", " -sa", "block until all tasks finish",
+	"r2ai", " -sa", "wait for tasks and run approved tools until finished or blocked on input",
 	"r2ai", " -sp", "purge finished/errored/cancelled tasks",
 	"r2ai", " -s <id>", "show details of task <id>",
 	"r2ai", " -sk", "kill all tasks",
@@ -788,40 +827,61 @@ static void purge_finished(RCorePluginSession *cps) {
 	queue_unlock (q);
 }
 
-static void wait_all(RCorePluginSession *cps) {
+/* Run tools in the command context that owns the task. The worker only makes LLM requests. */
+static void service_tools(RCorePluginSession *cps, bool wait) {
+	RCore *core = cps->core;
 	R2AITaskQueue *q = queue (cps);
+	bool sandboxed = r_sandbox_enable (false);
+	int last_id = 0;
 	for (;;) {
-		bool any = false;
+		bool yolo = r_config_get_b (core->config, "r2ai.auto.yolo");
+		if (!yolo && !wait) {
+			break;
+		}
+		bool busy = false;
+		int id = 0;
+		int step = 0;
 		queue_lock (q);
 		RListIter *it;
 		R2AITask *t;
 		r_list_foreach (q->tasks, it, t) {
 			task_lock (t);
-			bool busy = t->state == R2AI_TASK_PENDING || t->state == R2AI_TASK_RUNNING;
+			busy |= t->state == R2AI_TASK_PENDING || t->state == R2AI_TASK_RUNNING;
+			if (yolo && t->id > last_id && t->state == R2AI_TASK_WAIT_APPROVE
+					&& t->submit_config == core->config && t->sandboxed == sandboxed) {
+				id = t->id;
+				step = t->steps;
+			}
 			task_unlock (t);
-			if (busy) {
-				any = true;
+			if (id) {
 				break;
 			}
 		}
 		queue_unlock (q);
-		if (!any) {
+		if (id) {
+			answer_wait_approve (cps, id, step, R2AI_TOOL_AUTO_APPROVE, false);
+			if (!wait) {
+				last_id = id;
+			}
+		} else if (wait && busy) {
+			r_sys_usleep (100 * 1000); /* 100ms */
+		} else {
 			break;
 		}
-		r_sys_usleep (100 * 1000); /* 100ms */
 	}
 }
 
 R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
 	const char *a = input? input: "";
-	const char *arg = r_str_trim_head_ro (a + 1);
+	const char *arg = *a? r_str_trim_head_ro (a + 1): "";
 	int id = R_STR_ISEMPTY (arg)? 0: r_num_math (core->num, arg);
 	switch (*a) {
 	case '?':
 		show_help (cps);
 		break;
 	case 'j':
+		service_tools (cps, false);
 		show_task_list (cps, true);
 		break;
 	case 's':
@@ -837,7 +897,10 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 		answer_by_id (cps, id, false);
 		break;
 	case 'a':
-		wait_all (cps);
+		service_tools (cps, true);
+		break;
+	case 'A': /* dispatched by the radare2 command queue */
+		service_tools (cps, false);
 		break;
 	case 'p':
 		purge_finished (cps);
@@ -856,11 +919,11 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 	case ' ':
 		if (id > 0) {
 			show_task_by_id (cps, id);
-		} else {
-			show_task_list (cps, false);
+			break;
 		}
-		break;
+		/* fall through */
 	case 0:
+		service_tools (cps, false);
 		show_task_list (cps, false);
 		break;
 	default:

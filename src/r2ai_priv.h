@@ -19,6 +19,7 @@ typedef enum {
 	R2AI_TASK_RUNNING,
 	R2AI_TASK_WAIT_APPROVE,
 	R2AI_TASK_WAIT_INPUT,
+	R2AI_TASK_RUN_TOOL,
 	R2AI_TASK_COMPLETE,
 	R2AI_TASK_ERROR,
 	R2AI_TASK_CANCELLED,
@@ -52,6 +53,8 @@ typedef struct r2ai_task_t {
 	RThreadLock *lock;
 	RThreadSemaphore *gate;
 	RCorePluginSession *cps;
+	const RConfig *submit_config; /* identity of the submitting command context */
+	bool sandboxed;
 	RCore *llm_core; /* shallow core view with an owned request config snapshot */
 	time_t created;
 	time_t started;
@@ -72,6 +75,7 @@ R_IPI int r2ai_async_query(RCorePluginSession *cps,
 R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 	const char *title, const char *query, const char *sysp);
 R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input);
+R_IPI R2AI_ToolResult r2ai_execute_approved_tool(RCorePluginSession *cps, const char *tool_name, const char *args, bool quiet);
 
 typedef struct {
 	const char *name;

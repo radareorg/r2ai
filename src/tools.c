@@ -298,7 +298,7 @@ static char *confirm(RCore *core, const char *text) {
 	return strdup (line);
 }
 
-static R2AI_ToolResult r2ai_r2cmd(RCore *core, RJson *args, bool verbose) {
+static R2AI_ToolResult r2ai_r2cmd(RCore *core, RJson *args, bool verbose, bool confirm_tool) {
 	R2AI_ToolResult result = { 0 };
 	if (!args) {
 		result.output = strdup ("{ \"res\":\"Command is NULL\" }");
@@ -326,7 +326,7 @@ static R2AI_ToolResult r2ai_r2cmd(RCore *core, RJson *args, bool verbose) {
 		return result;
 	}
 
-	if (!r_config_get_b (core->config, "r2ai.auto.yolo")) {
+	if (confirm_tool) {
 		char *input = compose_command_with_comment (command, comment);
 		char *edited = confirm (core, input);
 		free (input);
@@ -414,7 +414,7 @@ R_API char *r2ai_cmdstr(RCore *core, const char *cmd) {
 }
 
 // qjs function implementation
-static R2AI_ToolResult r2ai_qjs(RCore *core, R2AI_State *state, RJson *args, bool verbose) {
+static R2AI_ToolResult r2ai_qjs(RCore *core, R2AI_State *state, RJson *args, bool verbose, bool confirm_tool) {
 	R2AI_ToolResult result = { 0 };
 	if (!args) {
 		result.output = strdup ("{ \"res\":\"Script is NULL\" }");
@@ -433,7 +433,7 @@ static R2AI_ToolResult r2ai_qjs(RCore *core, R2AI_State *state, RJson *args, boo
 	}
 
 	char *script = strdup (script_json->str_value);
-	if (!r_config_get_b (core->config, "r2ai.auto.yolo")) {
+	if (confirm_tool) {
 		char *edited = confirm (core, script);
 		free (script);
 		if (!edited) {
@@ -589,7 +589,7 @@ static void normalize_tool_output(RCore *core, bool verbose, const char *tool_na
 	r_str_ansi_strip (result->output);
 }
 
-R_API R2AI_ToolResult execute_tool(RCorePluginSession *cps, const char *tool_name, const char *args) {
+static R2AI_ToolResult execute_tool_internal(RCorePluginSession *cps, const char *tool_name, const char *args, bool approved, bool quiet) {
 	R2AI_ToolResult result = { 0 };
 	if (!cps || !cps->core) {
 		result.output = strdup ("{ \"res\":\"Missing r2ai session\" }");
@@ -616,16 +616,25 @@ R_API R2AI_ToolResult execute_tool(RCorePluginSession *cps, const char *tool_nam
 		return result;
 	}
 
-	bool verbose = r_config_get_b (core->config, "r2ai.auto.verbose");
+	bool verbose = !quiet && r_config_get_b (core->config, "r2ai.auto.verbose");
+	bool confirm_tool = !approved && !r_config_get_b (core->config, "r2ai.auto.yolo");
 
 	if (strcmp (tool_name, "r2cmd") == 0) {
-		result = r2ai_r2cmd (core, args_json, verbose);
+		result = r2ai_r2cmd (core, args_json, verbose, confirm_tool);
 	} else if (strcmp (tool_name, "execute_js") == 0) {
-		result = r2ai_qjs (core, state, args_json, verbose);
+		result = r2ai_qjs (core, state, args_json, verbose, confirm_tool);
 	} else {
 		result.output = strdup ("{ \"res\":\"Unknown tool\" }");
 	}
 	r_json_free (args_json);
 	normalize_tool_output (core, verbose, tool_name, args, &result);
 	return result;
+}
+
+R_API R2AI_ToolResult execute_tool(RCorePluginSession *cps, const char *tool_name, const char *args) {
+	return execute_tool_internal (cps, tool_name, args, false, false);
+}
+
+R_IPI R2AI_ToolResult r2ai_execute_approved_tool(RCorePluginSession *cps, const char *tool_name, const char *args, bool quiet) {
+	return execute_tool_internal (cps, tool_name, args, true, quiet);
 }
