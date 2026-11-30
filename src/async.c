@@ -168,13 +168,14 @@ static R2AI_ChatResponse *run_llm_once(R2AITask *t) {
 	return res;
 }
 
-static void dump_message(R2AITask *t, const R2AI_Message *m) {
+static void record_message(R2AITask *t, const R2AI_Message *m) {
 	if (m->reasoning_content) {
 		task_append_outputf (t, "<thinking>\n%s\n</thinking>\n", m->reasoning_content);
 	}
 	if (m->content) {
 		task_append_outputf (t, "%s\n", m->content);
 	}
+	r2ai_msgs_add (t->messages, m);
 }
 
 static RThreadFunctionRet worker_query(RThread *th) {
@@ -184,7 +185,7 @@ static RThreadFunctionRet worker_query(RThread *th) {
 	bool ok = res && res->message;
 	bool cancel = cancelled (t);
 	if (ok && !cancel) {
-		dump_message (t, res->message);
+		record_message (t, res->message);
 	}
 	r2ai_chat_response_free (res);
 	if (cancel) {
@@ -261,8 +262,7 @@ static RThreadFunctionRet worker_auto(RThread *th) {
 			return finish (t, R2AI_TASK_ERROR, strdup ("llm call returned no response"));
 		}
 		const R2AI_Message *m = res->message;
-		dump_message (t, m);
-		r2ai_msgs_add (t->messages, m);
+		record_message (t, m);
 		if (r_list_empty (m->tool_calls)) {
 			r2ai_chat_response_free (res);
 			return finish (t, R2AI_TASK_COMPLETE, NULL);
@@ -405,12 +405,29 @@ R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 
 static void drop_task_locked(R2AITaskQueue *q, R2AITask *t);
 
-static void show_task_list(RCorePluginSession *cps, char mode) {
+typedef enum {
+	R2AI_SHOW_TASKS,
+	R2AI_SHOW_JSON,
+	R2AI_SHOW_OUTPUT,
+	R2AI_SHOW_FINAL,
+} R2AITaskView;
+
+/* A completed task has finished writing its conversation. */
+static const char *final_response_locked(const R2AITask *t) {
+	if (t->state != R2AI_TASK_COMPLETE) {
+		return NULL;
+	}
+	const R2AI_Message *reply = r_list_last (t->messages);
+	return reply && !strcmp (r_str_get (reply->role), "assistant") && r_list_empty (reply->tool_calls)
+		? reply->content: NULL;
+}
+
+static void show_task_list(RCorePluginSession *cps, R2AITaskView mode) {
 	RCore *core = cps->core;
 	R2AITaskQueue *q = queue (cps);
 	bool purge = r_config_get_b (core->config, "r2ai.async.purge");
 	queue_lock (q);
-	if (mode == 'j') {
+	if (mode == R2AI_SHOW_JSON) {
 		PJ *pj = r_core_pj_new (cps->core);
 		pj_o (pj);
 		pj_ka (pj, "tasks");
@@ -454,12 +471,12 @@ static void show_task_list(RCorePluginSession *cps, char mode) {
 		r_cons_println (core->cons, s);
 		free (s);
 	} else if (r_list_empty (q->tasks)) {
-		if (mode != 'q') {
+		if (mode == R2AI_SHOW_TASKS) {
 			r_cons_println (core->cons, "No async tasks");
 		}
 	} else {
-		bool quiet = mode == 'q';
-		if (!quiet) {
+		bool show_status = mode == R2AI_SHOW_TASKS;
+		if (show_status) {
 			r_cons_printf (core->cons, "%-4s %-6s %-13s %-4s  %s\n", "id", "kind", "state", "age", "title");
 		}
 		RListIter *it, *next;
@@ -467,7 +484,7 @@ static void show_task_list(RCorePluginSession *cps, char mode) {
 		r_list_foreach_safe (q->tasks, it, next, t) {
 			task_lock (t);
 			bool drop = purge && is_done (t->state);
-			if (!quiet) {
+			if (show_status) {
 				int age = (int) (time (NULL) - t->created);
 				r_cons_printf (core->cons, "%-4d %-6s %-13s %-4d  %s", t->id, kind_name (t->kind), state_name (t->state), age, r_str_get (t->title));
 				if (t->state == R2AI_TASK_WAIT_APPROVE && t->pending_tool_name) {
@@ -477,7 +494,8 @@ static void show_task_list(RCorePluginSession *cps, char mode) {
 				}
 				r_cons_newline (core->cons);
 			}
-			print_block (core, quiet? "": "output:\n", r_strbuf_get (t->output));
+			const char *output = mode == R2AI_SHOW_FINAL? final_response_locked (t): r_strbuf_get (t->output);
+			print_block (core, show_status? "output:\n": "", output);
 			task_unlock (t);
 			if (drop) {
 				drop_task_locked (q, t);
@@ -788,6 +806,7 @@ static RCoreHelpMessage help_msg_r2ai_s = {
 	"r2ai", " -s?", "show this help",
 	"r2ai", " -sj", "list tasks as json, including completed output",
 	"r2ai", " -sq", "show only async task output",
+	"r2ai", " -sqq", "show only final replies from completed async tasks",
 	"r2ai", " -ss", "show details of the last created task",
 	"r2ai", " -si", "interactive: handle first actionable task",
 	"r2ai", " -si <id>", "interactive: handle only task <id>",
@@ -877,15 +896,18 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
 	const char *a = input? input: "";
 	const char *arg = *a? r_str_trim_head_ro (a + 1): "";
-	int id = R_STR_ISEMPTY (arg)? 0: r_num_math (core->num, arg);
+	int id = *arg && strchr ("iynk ", *a)? r_num_math (core->num, arg): 0;
 	switch (*a) {
 	case '?':
 		show_help (cps);
 		break;
 	case 'j':
+		service_tools (cps, false);
+		show_task_list (cps, R2AI_SHOW_JSON);
+		break;
 	case 'q':
 		service_tools (cps, false);
-		show_task_list (cps, *a);
+		show_task_list (cps, a[1] == 'q'? R2AI_SHOW_FINAL: R2AI_SHOW_OUTPUT);
 		break;
 	case 's':
 		show_last_task (cps);
@@ -927,7 +949,7 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 		/* fall through */
 	case 0:
 		service_tools (cps, false);
-		show_task_list (cps, 0);
+		show_task_list (cps, R2AI_SHOW_TASKS);
 		break;
 	default:
 		r_core_return_invalid_command (core, "-s", *a);
