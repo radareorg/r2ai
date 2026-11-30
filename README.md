@@ -24,7 +24,7 @@ This repository contains two plugins for radare2:
 
 If you are looking to use radare2 with other agents via MCP:
 
-* **r2mcp** - the [official radare2 mcp](https://github.com/radare2/radare2-mcp)
+* **radare2-mcp** - the [official radare2 mcp](https://github.com/radareorg/radare2-mcp)
 * **r2copilot** - the mcp with focus on CTF [r2copilot](https://github.com/darallium/r2-copilot)
 
 If you are looking for a radare2 focused autonomous agent:
