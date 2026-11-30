@@ -2,11 +2,11 @@
 
 #define R_LOG_ORIGIN "r2ai_wizard"
 
+#include "r2ai.h"
+#include "r2ai_priv.h"
 #include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
-#include "r2ai.h"
-#include "r2ai_priv.h"
 
 static const char *clippy_messages[] = {
 	"🪄 Abracadabra! Let's summon some AI magic!",
