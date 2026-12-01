@@ -512,7 +512,7 @@ static bool cmd_r2ai_id(RCorePluginSession *cps, const char *input) {
 R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
-	if (*input == '?' || r_str_startswith (input, "-h")) {
+	if (!*input || *input == '?' || r_str_startswith (input, "-h")) {
 		r2ai_cmd_help (core, help_msg_r2ai);
 	} else if (r_str_startswith (input, "-w")) {
 		r2ai_wizard (core);
