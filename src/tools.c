@@ -632,7 +632,8 @@ static R2AI_ToolResult execute_tool_internal(RCorePluginSession *cps, const char
 }
 
 R_API R2AI_ToolResult execute_tool(RCorePluginSession *cps, const char *tool_name, const char *args) {
-	return execute_tool_internal (cps, tool_name, args, false, false);
+	bool quiet = cps && cps->core && r2ai_auto_is_quiet (cps->core);
+	return execute_tool_internal (cps, tool_name, args, false, quiet);
 }
 
 R_IPI R2AI_ToolResult r2ai_execute_approved_tool(RCorePluginSession *cps, const char *tool_name, const char *args, bool quiet) {

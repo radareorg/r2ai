@@ -1,6 +1,6 @@
 /* Copyright r2ai - 2023-2026 - pancake */
 
-#include "r2ai.h"
+#include "r2ai_priv.h"
 
 // Stats are now stored in R2AI_State->stats, no longer need global variable
 
@@ -34,14 +34,9 @@ static void r2ai_stats_init_run(R2AI_State *state, int n_run) {
 	state->stats.start_time = run_start;
 }
 
-// Print a simple run indicator at the start
-static void r2ai_print_run_end(RCorePluginSession *cps, const R2AI_Usage *usage, int n_run, int max_runs) {
+static void r2ai_print_run_end(RCorePluginSession *cps, const R2AI_Usage *usage, bool quiet) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
-	(void)n_run;
-	(void)max_runs;
-	time_t run_time = time (NULL) - state->stats.start_time;
-	time_t total_time = time (NULL) - state->stats.total_start_time;
 	if (usage) {
 		state->stats.run_tokens = usage->total_tokens;
 		state->stats.run_prompt_tokens = usage->prompt_tokens;
@@ -50,8 +45,13 @@ static void r2ai_print_run_end(RCorePluginSession *cps, const R2AI_Usage *usage,
 		state->stats.total_prompt_tokens += usage->prompt_tokens;
 		state->stats.total_completion_tokens += usage->completion_tokens;
 	}
+	if (quiet) {
+		return;
+	}
 
 	// Format times for display
+	time_t run_time = time (NULL) - state->stats.start_time;
+	time_t total_time = time (NULL) - state->stats.total_start_time;
 	char *run_time_str = format_time_duration (run_time);
 	char *total_time_str = format_time_duration (total_time);
 
@@ -64,8 +64,23 @@ static void r2ai_print_run_end(RCorePluginSession *cps, const R2AI_Usage *usage,
 	free (total_time_str);
 }
 
+static void print_assistant_response(RCore *core, const R2AI_Message *message, bool quiet) {
+	if (!quiet) {
+		r_cons_printf (core->cons, Color_RED "[Assistant]" Color_RESET);
+		if (message->reasoning_content) {
+			r_cons_printf (core->cons, Color_GRAY "<thinking>\n%s\n</thinking>" Color_RESET "\n", message->reasoning_content);
+			r_cons_newline (core->cons);
+			r_cons_flush (core->cons);
+		}
+	}
+	if (message->content && (!quiet || *message->content)) {
+		r2ai_print_response (core, message->content);
+		r_cons_flush (core->cons);
+	}
+}
+
 // Helper function to handle final response attempt without tools
-static void handle_final_response_attempt(RCorePluginSession *cps, RList *messages, const char *effective_prompt, char **error) {
+static void handle_final_response_attempt(RCorePluginSession *cps, RList *messages, const char *effective_prompt, char **error, bool quiet) {
 	RCore *core = cps->core;
 	if (r_cons_yesno (core->cons, 1, "Try to produce response without tool calling with collected information? (Y/n)")) {
 		char *final_system_prompt = r_str_newf ("%s\n\nIMPORTANT: Do not use any tools. Provide a direct answer based on the collected information.", effective_prompt);
@@ -80,15 +95,8 @@ static void handle_final_response_attempt(RCorePluginSession *cps, RList *messag
 		R2AI_ChatResponse *final_response = r2ai_llmcall (cps, args_final);
 		if (final_response && final_response->message) {
 			const R2AI_Message *final_msg = final_response->message;
-			r_cons_printf (core->cons, Color_RED "[Assistant]" Color_RESET);
-			if (final_msg->reasoning_content) {
-				r_cons_printf (core->cons, Color_GRAY "<thinking>\n%s\n</thinking>" Color_RESET "\n", final_msg->reasoning_content);
-				r_cons_newline (core->cons);
-				r_cons_flush (core->cons);
-			}
-			if (final_msg->content) {
-				r2ai_print_response (core, final_msg->content);
-				r_cons_flush (core->cons);
+			if (!quiet || r_list_empty (final_msg->tool_calls)) {
+				print_assistant_response (core, final_msg, quiet);
 			}
 			// Add final response to messages for completeness
 			r2ai_msgs_add (messages, final_msg);
@@ -161,6 +169,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	R2AI_State *state = cps->data;
 	char *error = NULL;
 	bool interrupted = false;
+	const bool quiet = r2ai_auto_is_quiet (core);
 	const int max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
 
 	if (n_run > max_runs) {
@@ -216,7 +225,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	R2AI_ChatResponse *response = r2ai_llmcall (cps, args);
 	if (!response) {
 		R_LOG_ERROR ("No response from llmcall");
-		handle_final_response_attempt (cps, messages, effective_prompt, &error);
+		handle_final_response_attempt (cps, messages, effective_prompt, &error, quiet);
 		return;
 	}
 
@@ -226,9 +235,10 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	if (!message) {
 		R_LOG_ERROR ("No message in response");
 		r2ai_chat_response_free (response);
-		handle_final_response_attempt (cps, messages, effective_prompt, &error);
+		handle_final_response_attempt (cps, messages, effective_prompt, &error, quiet);
 		return;
 	}
+	const bool has_tool_calls = !r_list_empty (message->tool_calls);
 
 	// Debug logging for rawtools
 	R_LOG_DEBUG ("Model response - Role: %s", message->role? message->role: "null");
@@ -238,7 +248,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	if (message->reasoning_content) {
 		R_LOG_DEBUG ("Reasoning: %s", message->reasoning_content);
 	}
-	if (message->tool_calls && r_list_length (message->tool_calls) > 0) {
+	if (has_tool_calls) {
 		R_LOG_DEBUG ("Tool calls: %d", r_list_length (message->tool_calls));
 		RListIter *iter;
 		R2AI_ToolCall *tc;
@@ -249,18 +259,8 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 		}
 	}
 
-	// Process the response - we need to add it to our messages array
-	if (message->content || message->reasoning_content) {
-		r_cons_printf (core->cons, Color_RED "[Assistant]" Color_RESET);
-		if (message->reasoning_content) {
-			r_cons_printf (core->cons, Color_GRAY "<thinking>\n%s\n</thinking>" Color_RESET "\n", message->reasoning_content);
-			r_cons_newline (core->cons);
-			r_cons_flush (core->cons);
-		}
-		if (message->content) {
-			r2ai_print_response (core, message->content);
-			r_cons_flush (core->cons);
-		}
+	if ((!quiet || !has_tool_calls) && (message->content || message->reasoning_content)) {
+		print_assistant_response (core, message, quiet);
 	}
 
 	// Add the response to our messages array
@@ -268,7 +268,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	r2ai_msgs_add (messages, message);
 
 	// Check for tool calls and process them
-	if (message->tool_calls && r_list_length (message->tool_calls) > 0) {
+	if (has_tool_calls) {
 		R_LOG_DEBUG ("Found %d tool call(s)", r_list_length (message->tool_calls));
 
 		// Process only the first tool call
@@ -323,8 +323,10 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 				cmd_output = strdup ("<no output>");
 			}
 			if (strcmp (cmd_output, "R2AI_SIGINT") == 0) {
-				r_cons_printf (core->cons, "\n\n" Color_BOLD Color_RED "[r2ai] Processing interrupted after tool execution" Color_RESET "\n\n");
-				r_cons_flush (core->cons);
+				if (!quiet) {
+					r_cons_printf (core->cons, "\n\n" Color_BOLD Color_RED "[r2ai] Processing interrupted after tool execution" Color_RESET "\n\n");
+					r_cons_flush (core->cons);
+				}
 				free (cmd_output);
 				cmd_output = strdup ("<user interrupted>");
 				interrupted = true;
@@ -346,7 +348,9 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 			// Add the tool response to our messages array
 			r2ai_msgs_add (messages, &tool_response);
 			R_LOG_DEBUG ("Added tool response to messages: %s", cmd_output? cmd_output: "null");
-			r_cons_printf (core->cons, Color_GREEN "Tool result: %s" Color_RESET, cmd_output? cmd_output: "no output");
+			if (!quiet) {
+				r_cons_printf (core->cons, Color_GREEN "Tool result: %s" Color_RESET, cmd_output? cmd_output: "no output");
+			}
 			free (cmd_output);
 			i++;
 #if 0
@@ -355,21 +359,19 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 #endif
 		}
 
-		r2ai_print_run_end (cps, usage, n_run, max_runs);
+		r2ai_print_run_end (cps, usage, quiet);
 
 		// Check if we should continue with recursion
-		if (!interrupted && message->tool_calls && r_list_length (message->tool_calls) > 0) {
+		if (!interrupted) {
 			R_LOG_DEBUG ("Recursing to process_messages with n_run=%d", n_run + 1);
 			process_messages (cps, messages, effective_prompt, n_run + 1);
 		} else {
 			R_LOG_DEBUG ("Auto mode loop ending - no more tool calls or interrupted");
-			if (interrupted) {
-				// all tool responses are in place, so the history stays well ordered
-				handle_final_response_attempt (cps, messages, effective_prompt, &error);
-			}
+			// all tool responses are in place, so the history stays well ordered
+			handle_final_response_attempt (cps, messages, effective_prompt, &error, quiet);
 		}
 	} else {
-		r2ai_print_run_end (cps, usage, n_run, max_runs);
+		r2ai_print_run_end (cps, usage, quiet);
 	}
 
 	// Free the response, including its message and usage

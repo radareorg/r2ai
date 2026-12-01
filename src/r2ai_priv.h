@@ -77,6 +77,10 @@ R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input);
 R_IPI R2AI_ToolResult r2ai_execute_approved_tool(RCorePluginSession *cps, const char *tool_name, const char *args, bool quiet);
 
+static inline bool r2ai_auto_is_quiet(RCore *core) {
+	return r_config_get_b (core->config, "r2ai.auto.yolo") && r_config_get_b (core->config, "r2ai.quiet");
+}
+
 typedef struct {
 	const char *name;
 	const char *url;
