@@ -1,0 +1,225 @@
+#include "r2ai_priv.h"
+#include <assert.h>
+
+typedef enum {
+	PLAIN_QUERY,
+	OPENAI_CHAT,
+	OLLAMA_CHAT,
+	ANTHROPIC_CHAT,
+	GEMINI_RAW,
+} Fixture;
+
+static Fixture fixture;
+static int requests;
+static bool decline_first;
+static const char *expected_context;
+
+char *r_file_home(const char *path) {
+	return NULL;
+}
+
+char *r2ai_http_get(RCore *core, const char *url, const char **headers, int *code, int *length) {
+	assert (false);
+	return NULL;
+}
+
+static void check_string(const RJson *node, const char *key, const char *expected) {
+	const char *actual = r_json_get_str (node, key);
+	assert (actual && !strcmp (actual, expected));
+}
+
+static const char *tool_reply(void) {
+	switch (fixture) {
+	case OPENAI_CHAT:
+		return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+			"{\"id\":\"first\",\"function\":{\"name\":\"r2cmd\",\"arguments\":\"{\\\"command\\\":\\\"?e fixture_a\\\"}\"}},"
+			"{\"id\":\"second\",\"function\":{\"name\":\"r2cmd\",\"arguments\":\"{\\\"command\\\":\\\"?e fixture_b\\\"}\"}}]}}]}";
+	case OLLAMA_CHAT:
+		return "{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+			"{\"function\":{\"name\":\"r2cmd\",\"arguments\":{\"command\":\"?e fixture_a\"}}},"
+			"{\"function\":{\"name\":\"r2cmd\",\"arguments\":{\"command\":\"?e fixture_b\"}}}]}}";
+	case ANTHROPIC_CHAT:
+		return "{\"content\":["
+			"{\"type\":\"tool_use\",\"id\":\"first\",\"name\":\"r2cmd\",\"input\":{\"command\":\"?e fixture_a\"}},"
+			"{\"type\":\"tool_use\",\"id\":\"second\",\"name\":\"r2cmd\",\"input\":{\"command\":\"?e fixture_b\"}}]}";
+	case GEMINI_RAW:
+		return "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"TOOL: r2cmd {\\\"command\\\":\\\"?e fixture_a\\\"}\"}]}}]}";
+	default:
+		return NULL;
+	}
+}
+
+static const char *final_reply(void) {
+	switch (fixture) {
+	case OLLAMA_CHAT:
+		return "{\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}";
+	case ANTHROPIC_CHAT:
+		return "{\"content\":[{\"type\":\"text\",\"text\":\"fixture answer\"}]}";
+	case GEMINI_RAW:
+		return "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture answer\"}]}}]}";
+	default:
+		return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}]}";
+	}
+}
+
+static void check_results(const RJson *messages) {
+	const RJson *last = r_json_item (messages, messages->children.count - 1);
+	if (fixture == GEMINI_RAW) {
+		check_string (last, "role", "user");
+		const RJson *part = r_json_item (r_json_get (last, "parts"), 0);
+		assert (strstr (r_str_get (r_json_get_str (part, "text")), "fixture_a"));
+		return;
+	}
+	const RJson *first = NULL;
+	const RJson *second = NULL;
+	if (fixture == ANTHROPIC_CHAT) {
+		check_string (last, "role", "user");
+		const RJson *content = r_json_get (last, "content");
+		assert (content && content->children.count == 2);
+		first = r_json_item (content, 0);
+		second = r_json_item (content, 1);
+		check_string (first, "tool_use_id", "first");
+		check_string (second, "tool_use_id", "second");
+	} else {
+		first = r_json_item (messages, messages->children.count - 2);
+		second = last;
+		check_string (first, "role", "tool");
+		check_string (second, "role", "tool");
+		if (fixture == OLLAMA_CHAT) {
+			check_string (first, "tool_name", "r2cmd");
+			check_string (second, "tool_name", "r2cmd");
+		} else {
+			check_string (first, "tool_call_id", "first");
+			check_string (second, "tool_call_id", "second");
+		}
+	}
+	assert (strstr (r_str_get (r_json_get_str (first, "content")), decline_first? "user declined": "fixture_a"));
+	assert (strstr (r_str_get (r_json_get_str (second, "content")), "fixture_b"));
+}
+
+char *r2ai_post(RCore *core, const char *name, const char *url, const char **headers, const char *data, int *code, char **error) {
+	char *copy = strdup (data);
+	RJson *request = r_json_parse (copy);
+	assert (request);
+	const RJson *messages = r_json_get (request, fixture == GEMINI_RAW? "contents": "messages");
+	assert (messages && messages->children.count);
+	const RJson *tools = r_json_get (request, "tools");
+	if (fixture == PLAIN_QUERY || fixture == GEMINI_RAW) {
+		assert (!tools);
+	} else {
+		const RJson *tool = tools? r_json_item (tools, 0): NULL;
+		check_string (fixture == ANTHROPIC_CHAT? tool: r_json_get (tool, "function"), "name", "r2cmd");
+	}
+	if (expected_context && !requests) {
+		const RJson *user = r_json_item (messages, messages->children.count - 1);
+		const char *content = r_json_get_str (user, "content");
+		assert (content && strstr (content, "Current radare2 session data:\n") && strstr (content, expected_context));
+		assert (strstr (content, "User request:\nfixture query"));
+	}
+	if (requests) {
+		assert (requests == 1 && fixture != PLAIN_QUERY);
+		check_results (messages);
+	}
+	const char *reply = !requests++ && fixture != PLAIN_QUERY? tool_reply (): final_reply ();
+	r_json_free (request);
+	free (copy);
+	*code = 200;
+	return strdup (reply);
+}
+
+int main(int argc, char **argv) {
+	RCore *core = r_core_new ();
+	RCorePluginSession cps = { .core = core };
+	assert (r2ai_init (&cps));
+	RConfig *cfg = core->config;
+	r_cons_set_interactive (core->cons, false);
+	r_config_set_b (cfg, "r2ai.auto.verbose", false);
+	r_config_set_b (cfg, "r2ai.auto.reset_on_query", true);
+	r_config_set_b (cfg, "r2ai.async.purge", false);
+	r_config_set (cfg, "r2ai.auto.init_commands", "");
+	cmd_r2ai (&cps, "fixture query");
+	assert (requests == 1);
+	requests = 0;
+	r_config_set_b (cfg, "r2ai.async", true);
+	r_config_set_b (cfg, "r2ai.auto.yolo", true);
+	cmd_r2ai (&cps, "fixture query");
+	cmd_r2ai (&cps, "-sa");
+	assert (requests == 1);
+
+	requests = 0;
+	fixture = OPENAI_CHAT;
+	expected_context = "fixture_context";
+	r_config_set_b (cfg, "r2ai.auto.query", true);
+	r_config_set (cfg, "r2ai.auto.init_commands", "?e fixture_context");
+	cmd_r2ai (&cps, "fixture query");
+	cmd_r2ai (&cps, "-sa");
+	assert (requests == 2);
+
+	requests = 0;
+	expected_context = NULL;
+	decline_first = true;
+	r_config_set (cfg, "r2ai.auto.init_commands", "");
+	r_config_set_b (cfg, "r2ai.auto.yolo", false);
+	cmd_r2ai (&cps, "-a fixture query");
+	cmd_r2ai (&cps, "-sa");
+	assert (requests == 1);
+	cmd_r2ai (&cps, "-si 3");
+	cmd_r2ai (&cps, "-sn 3");
+	cmd_r2ai (&cps, "-sa");
+	assert (requests == 1);
+	cmd_r2ai (&cps, "-sy 3");
+	cmd_r2ai (&cps, "-sa");
+	assert (requests == 2);
+
+	requests = 0;
+	decline_first = false;
+	fixture = OLLAMA_CHAT;
+	r_config_set_b (cfg, "r2ai.async", false);
+	r_config_set_b (cfg, "r2ai.auto.yolo", true);
+	r_config_set_b (cfg, "r2ai.quiet", true);
+	r_config_set (cfg, "r2ai.baseurl", "http://fixture.invalid/api");
+	assert (r_core_file_open (core, argv[0], R_PERM_R, 0));
+	assert (r_core_bin_load (core, argv[0], UT64_MAX));
+	r_config_set (cfg, "r2ai.auto.init_commands", "i");
+	expected_context = "arch";
+	cmd_r2ai (&cps, "-a fixture query");
+	assert (requests == 2);
+
+	requests = 0;
+	expected_context = NULL;
+	r_config_set (cfg, "r2ai.auto.init_commands", "");
+	fixture = ANTHROPIC_CHAT;
+	r_sys_setenv ("ANTHROPIC_API_KEY", "fixture");
+	r_config_set (cfg, "r2ai.api", "anthropic");
+	cmd_r2ai (&cps, "-a fixture query");
+	assert (requests == 2);
+
+	requests = 0;
+	R2AI_State *state = cps.data;
+	state->vertex_token = strdup ("fixture");
+	state->vertex_token_expiry = UT64_MAX;
+	r_sys_setenv ("GOOGLE_CLOUD_PROJECT", "fixture");
+	r_sys_setenv ("GOOGLE_CLOUD_REGION", "fixture");
+	r_config_set (cfg, "r2ai.api", "vertex-anthropic");
+	cmd_r2ai (&cps, "-a fixture query");
+	assert (requests == 2);
+
+	requests = 0;
+	fixture = GEMINI_RAW;
+	r_sys_setenv ("GEMINI_API_KEY", "fixture");
+	r_config_set (cfg, "r2ai.api", "gemini");
+	cmd_r2ai (&cps, "-a fixture query");
+	assert (!requests);
+	r_config_set_b (cfg, "r2ai.auto.raw", true);
+	cmd_r2ai (&cps, "-a fixture query");
+	assert (requests == 2);
+	requests = 0;
+	r_config_set (cfg, "r2ai.api", "vertex");
+	cmd_r2ai (&cps, "-a fixture query");
+	assert (requests == 2);
+
+	r2ai_fini (&cps);
+	r_core_free (core);
+	puts ("Tool round-trip fixtures passed");
+	return 0;
+}

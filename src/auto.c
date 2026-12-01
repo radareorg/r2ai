@@ -163,6 +163,40 @@ R_IPI char *r2ai_auto_system_prompt(RCorePluginSession *cps) {
 		: r_str_newf ("%s%s", think_prefix, prompt_auto);
 }
 
+R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const char *query) {
+	RCore *core = cps->core;
+	const char *commands = r_config_get (core->config, "r2ai.auto.init_commands");
+	char *context = NULL;
+	if (R_STR_ISNOTEMPTY (commands) && r_config_get_i (core->config, "r2ai.auto.max_runs") > 0) {
+		if (!strcmp (commands, "i")) {
+			// The built-in initializer collects read-only binary metadata.
+			if (r_bin_cur (core->bin)) {
+				context = r2ai_cmdstr (core, "i");
+			}
+		} else {
+			PJ *pj = pj_new ();
+			pj_o (pj);
+			pj_ks (pj, "command", commands);
+			pj_end (pj);
+			char *args = pj_drain (pj);
+			R2AI_ToolResult result = execute_tool (cps, "r2cmd", args);
+			free (args);
+			if (result.edited_command && R_STR_ISNOTEMPTY (result.output)) {
+				context = result.output;
+				result.output = NULL;
+			}
+			r2ai_tool_result_fini (&result);
+		}
+	}
+	char *input = R_STR_ISNOTEMPTY (context)
+		? r_str_newf ("Current radare2 session data:\n%s\n\nUser request:\n%s", context, r_str_get (query))
+		: NULL;
+	R2AI_Message message = { .role = "user", .content = input? input: (char *)query };
+	r2ai_msgs_add (messages, &message);
+	free (input);
+	free (context);
+}
+
 // Helper function to process messages and handle tool calls recursively
 R_API void process_messages(RCorePluginSession *cps, RList *messages, const char *system_prompt, int n_run) {
 	RCore *core = cps->core;
@@ -179,34 +213,6 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	}
 
 	const char *effective_prompt = system_prompt? system_prompt: auto_prompt_get (state);
-	if (!system_prompt) {
-		const char *init_commands = r_config_get (core->config, "r2ai.auto.init_commands");
-		if (R_STR_ISNOTEMPTY (init_commands)) {
-			PJ *pj = pj_new ();
-			pj_o (pj);
-			pj_ks (pj, "command", init_commands);
-			pj_end (pj);
-			char *tool_args = pj_drain (pj);
-			R2AI_ToolResult tool_result = execute_tool (cps, "r2cmd", tool_args);
-			free (tool_args);
-			if (R_STR_ISNOTEMPTY (tool_result.output)) {
-				char *display_command = strip_command_comment (init_commands, NULL);
-				char *content = r_str_newf ("Here is some information about the binary to get you started:\n>%s\n%s", display_command, tool_result.output);
-				if (tool_result.comment && *tool_result.comment) {
-					char *new_content = r_str_newf ("%s\nHINT: %s", content, tool_result.comment);
-					free (content);
-					content = new_content;
-				}
-				R2AI_Message init_msg = {
-					.role = "system",
-					.content = content
-				};
-				r2ai_msgs_add (messages, &init_msg);
-				free (display_command);
-			}
-			r2ai_tool_result_fini (&tool_result);
-		}
-	}
 
 	r2ai_stats_init_run (state, n_run);
 
@@ -396,12 +402,7 @@ R_IPI void cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 		R_FREE (state->cache_prefix);
 	}
 
-	// Add user query
-	R2AI_Message user_msg = {
-		.role = "user",
-		.content = (char *)user_query
-	};
-	r2ai_msgs_add (messages, &user_msg);
+	r2ai_auto_add_query (cps, messages, user_query);
 
 	char *system_prompt = r2ai_auto_system_prompt (cps);
 	process_messages (cps, messages, system_prompt, 1);

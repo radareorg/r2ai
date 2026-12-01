@@ -71,6 +71,11 @@ all: $(OBJS) r2check
 	$(AR) rcs libr2ai.a $(OBJS)
 	$(CC) -pie -o r2ai$(DOTEXE) $(OBJS) $(CFLAGS) $(LDFLAGS) -lm main.c
 
+test-tool-roundtrip: $(OBJS)
+	@fixture=$$(mktemp "$${TMPDIR:-/tmp}/r2ai-tool-roundtrip.XXXXXX") || exit 1; \
+	trap 'rm -f "$$fixture"' EXIT; \
+	$(CC) $(CFLAGS) -UNDEBUG -o "$$fixture" ../test/tool-roundtrip.c $(filter-out http.o,$(OBJS)) $(LDFLAGS) -lm && "$$fixture"
+
 # Binary package for r2pm -bi: plugins/, bin/, man/ and prompts/ for this r2 version and platform
 # r2pm -H R2PM_* needs a recent r2pm; fall back to uname when missing
 R2PM_OS_SH=$(shell r2pm -H R2PM_OS 2>/dev/null)
@@ -153,4 +158,4 @@ r2check:
 clean:
 	rm -f *.o *.d
 
-.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test
+.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test test-tool-roundtrip

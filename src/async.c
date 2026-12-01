@@ -158,6 +158,9 @@ static R2AI_ChatResponse *run_llm_once(R2AITask *t) {
 	};
 	RCorePluginSession worker_session = *t->cps;
 	worker_session.core = t->llm_core;
+	if (r_config_get_b (t->llm_core->config, "r2ai.auto.trace")) {
+		R_LOG_INFO ("r2ai async task %d | request %d", t->id, t->kind == R2AI_TASK_AUTO? t->steps: 1);
+	}
 	R2AI_ChatResponse *res = r2ai_llmcall (&worker_session, args);
 	if (error) {
 		task_lock (t);
@@ -196,25 +199,30 @@ static RThreadFunctionRet worker_query(RThread *th) {
 		: finish (t, R2AI_TASK_ERROR, strdup ("llm call returned no response"));
 }
 
-static R2AI_ToolCall *first_tool_call(const R2AI_Message *m) {
+static bool valid_tool_calls(const RList *calls) {
 	RListIter *iter;
 	R2AI_ToolCall *tc;
-	r_list_foreach (m->tool_calls, iter, tc) {
-		if (tc->name && tc->arguments && tc->id) {
-			return tc;
+	r_list_foreach (calls, iter, tc) {
+		if (R_STR_ISEMPTY (tc->name) || R_STR_ISEMPTY (tc->arguments) || R_STR_ISEMPTY (tc->id)) {
+			return false;
 		}
 	}
-	return NULL;
+	return true;
 }
 
 // hand the tool call to the main thread and block until it answers, returns false if cancelled
 static bool wait_tool(R2AITask *t, const R2AI_ToolCall *tc) {
 	task_lock (t);
+	if (t->cancel_req) {
+		task_unlock (t);
+		return false;
+	}
 	pending_clear (t);
 	R_FREE (t->tool_result);
 	t->pending_tool_name = strdup (tc->name);
 	t->pending_tool_args = strdup (tc->arguments);
 	t->pending_tool_call_id = strdup (tc->id);
+	t->tool_sequence++;
 	t->state = R2AI_TASK_WAIT_APPROVE;
 	task_unlock (t);
 
@@ -262,19 +270,24 @@ static RThreadFunctionRet worker_auto(RThread *th) {
 			return finish (t, R2AI_TASK_ERROR, strdup ("llm call returned no response"));
 		}
 		const R2AI_Message *m = res->message;
+		if (!valid_tool_calls (m->tool_calls)) {
+			r2ai_chat_response_free (res);
+			return finish (t, R2AI_TASK_ERROR, strdup ("llm returned an invalid tool call"));
+		}
 		record_message (t, m);
 		if (r_list_empty (m->tool_calls)) {
 			r2ai_chat_response_free (res);
 			return finish (t, R2AI_TASK_COMPLETE, NULL);
 		}
-		R2AI_ToolCall *tc = first_tool_call (m);
-		bool ok = tc && wait_tool (t, tc);
-		r2ai_chat_response_free (res);
-		if (!ok) {
-			return tc
-				? finish (t, R2AI_TASK_CANCELLED, NULL)
-				: finish (t, R2AI_TASK_ERROR, strdup ("llm returned an invalid tool call"));
+		RListIter *iter;
+		R2AI_ToolCall *tc;
+		r_list_foreach (m->tool_calls, iter, tc) {
+			if (!wait_tool (t, tc)) {
+				r2ai_chat_response_free (res);
+				return finish (t, R2AI_TASK_CANCELLED, NULL);
+			}
 		}
+		r2ai_chat_response_free (res);
 	}
 }
 
@@ -331,6 +344,13 @@ R_IPI void r2ai_async_fini(R2AI_State *state) {
 static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *system_prompt) {
 	RCore *core = cps->core;
 	R2AITask *t = R_NEW0 (R2AITask);
+	t->messages = r2ai_msgs_new ();
+	if (kind == R2AI_TASK_AUTO) {
+		r2ai_auto_add_query (cps, t->messages, query);
+	} else {
+		R2AI_Message message = { .role = "user", .content = (char *)query };
+		r2ai_msgs_add (t->messages, &message);
+	}
 	t->cps = cps;
 	t->submit_config = core->config;
 	t->sandboxed = r_sandbox_enable (false);
@@ -358,9 +378,6 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 		t->tools = tools? r_list_clone (tools, NULL): NULL;
 		t->max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
 	}
-	t->messages = r2ai_msgs_new ();
-	R2AI_Message um = { .role = "user", .content = (char *)query };
-	r2ai_msgs_add (t->messages, &um);
 	t->lock = r_th_lock_new (false);
 	t->gate = r_th_sem_new (0);
 	t->output = r_strbuf_new (NULL);
@@ -569,7 +586,7 @@ typedef enum {
 	R2AI_TOOL_AUTO_APPROVE,
 } ToolDecision;
 
-static bool answer_wait_approve(RCorePluginSession *cps, int id, int step, ToolDecision decision, bool interactive) {
+static bool answer_wait_approve(RCorePluginSession *cps, int id, ut64 sequence, ToolDecision decision, bool interactive) {
 	RCore *core = cps->core;
 	R2AITaskQueue *q = queue (cps);
 	queue_lock (q);
@@ -579,7 +596,7 @@ static bool answer_wait_approve(RCorePluginSession *cps, int id, int step, ToolD
 		return false;
 	}
 	task_lock (t);
-	if (t->state != R2AI_TASK_WAIT_APPROVE || t->steps != step) {
+	if (t->state != R2AI_TASK_WAIT_APPROVE || t->tool_sequence != sequence) {
 		task_unlock (t);
 		queue_unlock (q);
 		return false;
@@ -591,6 +608,10 @@ static bool answer_wait_approve(RCorePluginSession *cps, int id, int step, ToolD
 	queue_unlock (q);
 
 	bool approve = decision != R2AI_TOOL_DECLINE;
+	if (r_config_get_b (core->config, "r2ai.auto.trace")) {
+		const char *approval = decision == R2AI_TOOL_AUTO_APPROVE? "automatic": approve? "granted": "declined";
+		R_LOG_INFO ("r2ai async task %d | approval: %s", id, approval);
+	}
 	char *tool_output = NULL;
 	if (approve) {
 		R2AI_ToolResult tool_result = r2ai_execute_approved_tool (cps, tool_name, tool_args, decision == R2AI_TOOL_AUTO_APPROVE);
@@ -646,7 +667,7 @@ static void interact_once(RCorePluginSession *cps, int id) {
 	task_lock (t);
 	R2AITaskState st = t->state;
 	int tid = t->id;
-	int step = t->steps;
+	ut64 sequence = t->tool_sequence;
 	char *output = r_strbuf_drain_nofree (t->output);
 	char *err = t->error;
 	t->error = NULL;
@@ -676,8 +697,11 @@ static void interact_once(RCorePluginSession *cps, int id) {
 		}
 		r_cons_flush (core->cons);
 
-		bool approve = yolo || r_cons_yesno (core->cons, 'y', "Run tool %s? (Y/n)", tool_name? tool_name: "?");
-		answer_wait_approve (cps, tid, step, approve? R2AI_TOOL_APPROVE: R2AI_TOOL_DECLINE, true);
+		if (yolo || r_cons_is_interactive (core->cons)) {
+			bool approve = yolo || r_cons_yesno (core->cons, 'y', "Run tool %s? (Y/n)", tool_name? tool_name: "?");
+			ToolDecision decision = yolo? R2AI_TOOL_AUTO_APPROVE: approve? R2AI_TOOL_APPROVE: R2AI_TOOL_DECLINE;
+			answer_wait_approve (cps, tid, sequence, decision, true);
+		}
 	}
 	free (tool_name);
 	free (tool_args);
@@ -709,7 +733,7 @@ static void answer_by_id(RCorePluginSession *cps, int id, bool approve) {
 	}
 	task_lock (t);
 	bool wait_approve = t->state == R2AI_TASK_WAIT_APPROVE;
-	int step = t->steps;
+	ut64 sequence = t->tool_sequence;
 	task_unlock (t);
 	queue_unlock (q);
 
@@ -717,7 +741,7 @@ static void answer_by_id(RCorePluginSession *cps, int id, bool approve) {
 		r_cons_printf (core->cons, "Task %d is not waiting for approval\n", id);
 		return;
 	}
-	if (answer_wait_approve (cps, id, step, approve? R2AI_TOOL_APPROVE: R2AI_TOOL_DECLINE, false)) {
+	if (answer_wait_approve (cps, id, sequence, approve? R2AI_TOOL_APPROVE: R2AI_TOOL_DECLINE, false)) {
 		r_cons_printf (core->cons, "%s task %d\n", approve? "Approved": "Declined", id);
 	}
 }
@@ -861,7 +885,7 @@ static void service_tools(RCorePluginSession *cps, bool wait) {
 		}
 		bool busy = false;
 		int id = 0;
-		int step = 0;
+		ut64 sequence = 0;
 		queue_lock (q);
 		RListIter *it;
 		R2AITask *t;
@@ -871,7 +895,7 @@ static void service_tools(RCorePluginSession *cps, bool wait) {
 			if (yolo && t->id > last_id && t->state == R2AI_TASK_WAIT_APPROVE
 					&& t->submit_config == core->config && t->sandboxed == sandboxed) {
 				id = t->id;
-				step = t->steps;
+				sequence = t->tool_sequence;
 			}
 			task_unlock (t);
 			if (id) {
@@ -880,7 +904,7 @@ static void service_tools(RCorePluginSession *cps, bool wait) {
 		}
 		queue_unlock (q);
 		if (id) {
-			answer_wait_approve (cps, id, step, R2AI_TOOL_AUTO_APPROVE, false);
+			answer_wait_approve (cps, id, sequence, R2AI_TOOL_AUTO_APPROVE, false);
 			if (!wait) {
 				last_id = id;
 			}

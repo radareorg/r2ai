@@ -62,6 +62,7 @@ typedef struct r2ai_task_t {
 	time_t started;
 	time_t finished;
 	int steps;
+	ut64 tool_sequence;
 } R2AITask;
 
 typedef struct r2ai_task_queue_t {
@@ -77,6 +78,7 @@ R_IPI int r2ai_async_query(RCorePluginSession *cps,
 R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 	const char *title, const char *query, const char *sysp);
 R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input);
+R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const char *query);
 R_IPI R2AI_ToolResult r2ai_execute_approved_tool(RCorePluginSession *cps, const char *tool_name, const char *args, bool quiet);
 
 static inline bool r2ai_auto_is_quiet(RCore *core) {

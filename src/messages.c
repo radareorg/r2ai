@@ -140,12 +140,17 @@ R_API char *r2ai_msgs_to_json(const RList *msgs, bool raw_tool_args) {
 
 	RListIter *iter;
 	const R2AI_Message *msg;
+	const RList *pending_calls = NULL;
 	r_list_foreach (msgs, iter, msg) {
 
 		pj_o (pj); // Start message object
 
 		// Add role
-		pj_ks (pj, "role", msg->role? msg->role: "user");
+		const char *role = msg->role? msg->role: "user";
+		pj_ks (pj, "role", role);
+		if (raw_tool_args && strcmp (role, "tool")) {
+			pending_calls = msg->tool_calls;
+		}
 
 		// Content is required for OpenAI API
 		if (msg->content && *msg->content) {
@@ -157,12 +162,23 @@ R_API char *r2ai_msgs_to_json(const RList *msgs, bool raw_tool_args) {
 		}
 
 		if (msg->reasoning_content) {
-			pj_ks (pj, "reasoning_content", msg->reasoning_content);
+			pj_ks (pj, raw_tool_args? "thinking": "reasoning_content", msg->reasoning_content);
 		}
 
 		// Add tool_call_id if present
 		if (msg->tool_call_id) {
-			pj_ks (pj, "tool_call_id", msg->tool_call_id);
+			if (raw_tool_args) {
+				RListIter *call_iter;
+				R2AI_ToolCall *call;
+				r_list_foreach (pending_calls, call_iter, call) {
+					if (!strcmp (r_str_get (call->id), msg->tool_call_id)) {
+						pj_ks (pj, "tool_name", r_str_get (call->name));
+						break;
+					}
+				}
+			} else {
+				pj_ks (pj, "tool_call_id", msg->tool_call_id);
+			}
 		}
 
 		// Add tool_calls if present
@@ -234,11 +250,32 @@ R_API char *r2ai_msgs_to_anthropic_json(const RList *msgs) {
 
 		// Circumvent Anthropic's allergy to system role messages
 		const char *role = msg->role? msg->role: "user";
+		if (!strcmp (role, "tool")) {
+			pj_ks (pj, "role", "user");
+			pj_ka (pj, "content");
+			// One user message must contain the results for the whole tool turn.
+			for (;;) {
+				pj_o (pj);
+				pj_ks (pj, "type", "tool_result");
+				pj_ks (pj, "tool_use_id", r_str_get (msg->tool_call_id));
+				pj_ks (pj, "content", r_str_get (msg->content));
+				pj_end (pj);
+				const R2AI_Message *next = iter->n? iter->n->data: NULL;
+				if (!next || strcmp (r_str_get (next->role), "tool")) {
+					break;
+				}
+				iter = iter->n;
+				msg = next;
+			}
+			pj_end (pj);
+			pj_end (pj);
+			continue;
+		}
 		bool is_system_message = !strcmp (role, "system");
 		if (is_system_message) {
 			role = "user";
 		}
-		pj_ks (pj, "role", strcmp (role, "tool") == 0? "user": role);
+		pj_ks (pj, "role", role);
 
 		if (msg->content_blocks) {
 			pj_ka (pj, "content"); // Start content array
@@ -279,19 +316,13 @@ R_API char *r2ai_msgs_to_anthropic_json(const RList *msgs) {
 
 			if (msg->content) {
 				pj_o (pj); // Start content block object
-				if (strcmp (msg->role, "tool") == 0) {
-					pj_ks (pj, "type", "tool_result");
-					pj_ks (pj, "tool_use_id", msg->tool_call_id);
-					pj_ks (pj, "content", msg->content);
+				pj_ks (pj, "type", "text");
+				if (is_system_message) {
+					char *prefixed = r_str_newf ("SYSTEM INSTRUCTIONS: %s", msg->content);
+					pj_ks (pj, "text", prefixed);
+					free (prefixed);
 				} else {
-					pj_ks (pj, "type", "text");
-					if (is_system_message) {
-						char *prefixed = r_str_newf ("SYSTEM INSTRUCTIONS: %s", msg->content);
-						pj_ks (pj, "text", prefixed);
-						free (prefixed);
-					} else {
-						pj_ks (pj, "text", msg->content);
-					}
+					pj_ks (pj, "text", msg->content);
 				}
 				pj_end (pj); // End content block object
 			}

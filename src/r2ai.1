@@ -148,6 +148,15 @@ Auto-start the setup wizard on the first interactive chat session.
 .B r2ai.auto.max_runs
 Maximum loops in auto mode (\fBr2ai -a\fR).
 .TP
+.B r2ai.auto.query
+Use auto mode for bare r2ai queries (default false).
+.TP
+.B r2ai.auto.init_commands
+Collect initial session context for each auto query. The default i reads binary metadata, and custom commands follow the approval policy. An empty value disables initialization.
+.TP
+.B r2ai.auto.trace
+Log tool negotiation and approval. The trace omits message contents, tool arguments, and credentials (default false).
+.TP
 .B r2ai.auto.verbose
 Show tool output in auto mode.
 .TP

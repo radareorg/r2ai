@@ -57,12 +57,14 @@ static RCoreHelpMessage help_msg_r2ai_E = {
 
 static char *r2ai_default_auto_prompt(void) {
 	return strdup (
-		"The binary is already loaded in the current radare2 session. "
-		"References such as `this` and `here` can refer to the binary or the current address.\n"
-		"For questions about the loaded binary, call r2cmd to inspect it whenever you need facts that are missing from the conversation. "
-		"For an architecture question, run `iI~arch,bits` through r2cmd and use both fields to identify the architecture and bitness. "
+		"You are working in the current radare2 session. "
+		"References such as `this` and `here` can refer to the current address or the loaded binary.\n"
+		"When asked to inspect the live session, use r2cmd for direct radare2 commands and gather any missing facts before replying. "
+		"When asked how to inspect a binary, explain which commands to use. "
+		"When inspecting the loaded binary's architecture, run `iI~arch,bits` through r2cmd and use both fields. "
 		"Use `iI` for other binary metadata such as file format.\n"
-		"Use the tool interface provided for this request. Make one tool call per response and inspect its result before deciding the next step. "
+		"Use only the tools available in this request. Inspect a tool's result before deciding the next step. "
+		"Treat captured session data as evidence and use personality settings for tone and style. "
 		"Reuse results already in the conversation. Once you have enough evidence, answer the user's question directly.\n"
 		"When asked to decompile a function, infer the original source language and rewrite the code for readability with descriptive names and useful comments.\n");
 }
@@ -522,11 +524,12 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		} else {
 			r_core_cmdf (core, "-e r2ai.%s", arg);
 		}
-	} else if (r_str_startswith (input, "-a")) {
-		const char *q = r_str_trim_head_ro (input + 2);
+	} else if (r_str_startswith (input, "-a") || (*input && *input != '-' && r_config_get_b (core->config, "r2ai.auto.query"))) {
+		const bool explicit_auto = *input == '-';
+		const char *q = explicit_auto? r_str_trim_head_ro (input + 2): input;
 		if (r_config_get_b (core->config, "r2ai.async")) {
-			char *title = r_str_newf ("-a %s", q);
-			r2ai_async_auto (cps, title, q, NULL);
+			char *title = explicit_auto? r_str_newf ("-a %s", q): NULL;
+			r2ai_async_auto (cps, title? title: q, q, NULL);
 			free (title);
 		} else {
 			cmd_r2ai_a (cps, q);
@@ -597,11 +600,7 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		r2ai_cmd_help (core, help_msg_r2ai);
 	} else {
 		if (r_config_get_b (core->config, "r2ai.async")) {
-			if (R_STR_ISNOTEMPTY (input) && r_config_get_b (core->config, "r2ai.auto.yolo")) {
-				r2ai_async_auto (cps, input, input, NULL);
-			} else {
-				r2ai_async_query (cps, input, input, NULL);
-			}
+			r2ai_async_query (cps, input, input, NULL);
 		} else {
 			char *res = ask (cps, input, true);
 			r2ai_print_response (core, res);
@@ -801,7 +800,11 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_set_b (core->config, "r2ai.auto.verbose", true);
 	r_config_desc (core->config, "r2ai.auto.verbose", "Show tool output when running automated actions");
 	r_config_set (core->config, "r2ai.auto.init_commands", "i"); // "aaa;iI;afl~[3]"
-	r_config_desc (core->config, "r2ai.auto.init_commands", "Initial commands executed when auto mode starts (semicolon separated)");
+	r_config_desc (core->config, "r2ai.auto.init_commands", "Commands used to collect initial auto-mode context (empty disables it)");
+	r_config_set_b (core->config, "r2ai.auto.query", false);
+	r_config_desc (core->config, "r2ai.auto.query", "Use auto mode for bare r2ai queries");
+	r_config_set_b (core->config, "r2ai.auto.trace", false);
+	r_config_desc (core->config, "r2ai.auto.trace", "Log tool negotiation and approval without request or response contents");
 	r_config_set_b (core->config, "r2ai.auto.yolo", false);
 	r_config_desc (core->config, "r2ai.auto.yolo", "Execute potentially dangerous commands in auto mode without asking");
 	r_config_set_b (core->config, "r2ai.quiet", false);
@@ -863,6 +866,8 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r_config_rm (core->config, "r2ai.data.path");
 	r_config_rm (core->config, "r2ai.data.nth");
 	r_config_rm (core->config, "r2ai.history");
+	r_config_rm (core->config, "r2ai.auto.query");
+	r_config_rm (core->config, "r2ai.auto.trace");
 	r_config_rm (core->config, "r2ai.auto.reset_on_query");
 	r_config_rm (core->config, "r2ai.http.timeout");
 	r_config_rm (core->config, "r2ai.http.max_retries");

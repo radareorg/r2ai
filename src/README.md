@@ -108,6 +108,9 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.wizard      | Auto-start the setup wizard on the first interactive chat session |
 | r2ai.history     | Keep direct queries (`r2ai [query]`, `r2ai -d`, `r2ai -i`) in the conversation context instead of sending each one alone. Inspect it with `r2ai -L`, reset it with `r2ai -R` (default: false) |
 | r2ai.auto.max_runs | Maximum loops when using auto mode `r2ai -a` |
+| r2ai.auto.query | Enable auto mode for bare `r2ai <question>` commands. Defaults to `false`. |
+| r2ai.auto.init_commands | Collect session context when auto mode starts. The default `i` reads binary metadata. Custom commands use the configured approval policy. Use an empty value to skip initialization. |
+| r2ai.auto.trace | Log request mode, tool names, call and result counts, and approval outcomes. The trace omits prompts, command arguments, output, and credentials. Defaults to `false`. |
 | r2ai.async | Run LLM requests in the background. Use `r2ai -sj` to poll tasks or `r2ai -sa` to wait for them. |
 | r2ai.auto.verbose | Only for auto mode `r2ai -a`. Will show the output of the tool which ran locally |
 | r2ai.auto.yolo | Set this to true if you don't want r2ai to ask you for approval before running commands sent by the LLM. This is **dangerous**. Recommendation: **leave this to false** unless you fully trust your LLM not to create havoc! |
@@ -117,7 +120,11 @@ These can be set with `r2ai -e <keyname>=<value>`
 
 For native Ollama chat, set the API root to a URL ending in `/api`, such as `http://localhost:11434/api`.
 
-With both `r2ai.async` and `r2ai.auto.yolo` enabled, `r2ai <question>` starts an auto task with access to radare2 tools. Pending tools run without prompting when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With yolo disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
+Use `r2ai -a <question>` to let the model inspect the live radare2 session. Set `r2ai.auto.query=true` to give bare questions the same access, including setups that previously used `r2ai.async=true` and `r2ai.auto.yolo=true` for this. `r2ai.async` controls background execution. `r2ai.auto.yolo` controls approval.
+
+With async and YOLO enabled, pending tools run when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With YOLO disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
+
+Gemini and Vertex Gemini use `r2ai.auto.raw=true` for auto mode because their r2ai adapters support text requests.
 
 Use `r2ai-sq` or `r2ai -sq` to display only the captured output of async tasks. Use `r2ai-sqq` or `r2ai -sqq` to see only the final replies from completed tasks. Text views render Markdown when `r2ai.markdown=true`. The JSON view (`r2ai -sj`) returns the original text.
 

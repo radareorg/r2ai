@@ -32,7 +32,7 @@ R_API char *strip_command_comment(const char *input, char **comment_out) {
 // Define the radare2 command tool
 static R2AI_Tool r2cmd_tool = {
 	.name = "r2cmd",
-	.description = "Run a radare2 command",
+	.description = "Run a radare2 command in the current session and return its output. Use this for direct inspection of the loaded binary or current address.",
 	.parameters = "{"
 		"\"type\": \"object\","
 		"\"properties\": {"
@@ -47,7 +47,7 @@ static R2AI_Tool r2cmd_tool = {
 
 static R2AI_Tool qjs_tool = {
 	.name = "execute_js",
-	.description = "Execute a JavaScript script inside the radare2 environment. Use `var RESULT=r2.cmd(COMMAND)` to execute radare2 commands and `r2.log(MESSAGE)` instead of console.log`",
+	.description = "Run JavaScript for inspections that need scripting. Use r2.cmd(COMMAND) to run radare2 commands and r2.log(MESSAGE) to return output.",
 	.parameters = "{"
 		"\"type\": \"object\","
 		"\"properties\": {"
@@ -605,6 +605,7 @@ static R2AI_ToolResult execute_tool_internal(RCorePluginSession *cps, const char
 	}
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
+	const bool trace = r_config_get_b (core->config, "r2ai.auto.trace");
 	if (!tool_name || !args) {
 		result.output = strdup ("{ \"res\":\"Tool name or arguments are NULL\" }");
 		return result;
@@ -614,12 +615,18 @@ static R2AI_ToolResult execute_tool_internal(RCorePluginSession *cps, const char
 
 	// Check if args is valid JSON before parsing
 	if (!r_str_startswith (args, "{") || !strchr (args, '}')) {
+		if (trace) {
+			R_LOG_INFO ("r2ai tool call rejected: invalid arguments");
+		}
 		result.output = r_str_newf ("Invalid JSON arguments: %s", args);
 		return result;
 	}
 
 	RJson *args_json = r_json_parse ((char *)args);
 	if (!args_json) {
+		if (trace) {
+			R_LOG_INFO ("r2ai tool call rejected: invalid arguments");
+		}
 		result.output = r_str_newf ("Failed to parse arguments: %s", args);
 		return result;
 	}
@@ -629,13 +636,23 @@ static R2AI_ToolResult execute_tool_internal(RCorePluginSession *cps, const char
 
 	if (strcmp (tool_name, "r2cmd") == 0) {
 		result = r2ai_r2cmd (core, args_json, verbose, confirm_tool);
-	} else if (strcmp (tool_name, "execute_js") == 0) {
+	} else if (strcmp (tool_name, "execute_js") == 0 && r_config_get_b (core->config, "r2ai.auto.usejs")) {
 		result = r2ai_qjs (core, state, args_json, verbose, confirm_tool);
 	} else {
-		result.output = strdup ("{ \"res\":\"Unknown tool\" }");
+		result.output = strdup ("{ \"res\":\"Unknown or disabled tool\" }");
 	}
 	r_json_free (args_json);
 	normalize_tool_output (core, verbose, tool_name, args, &result);
+	if (trace) {
+		const char *approval = "not reached";
+		if (!strcmp (r_str_get (result.output), "R2AI_SIGINT")) {
+			approval = "declined";
+		} else if (result.edited_command) {
+			approval = confirm_tool || approved? "granted": "automatic";
+		}
+		R_LOG_INFO ("r2ai tool call | approval: %s | command dispatched: %s", approval,
+			result.edited_command? "yes": "no");
+	}
 	return result;
 }
 

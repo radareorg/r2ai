@@ -73,6 +73,35 @@ static bool use_rawtools(RCore *core, const R2AIProvider *provider, const R2AIAr
 	return provider && provider->api_type == R2AI_API_OLLAMA && r2ai_is_generate_api (core);
 }
 
+static void trace_request(const R2AIProvider *provider, const R2AIArgs *args, bool raw_tools) {
+	RStrBuf *names = r_strbuf_new ("");
+	if (raw_tools) {
+		r_strbuf_append (names, "r2cmd");
+	} else {
+		RListIter *iter;
+		R2AI_Tool *tool;
+		r_list_foreach (args->tools, iter, tool) {
+			if (r_strbuf_length (names)) {
+				r_strbuf_append (names, ", ");
+			}
+			r_strbuf_append (names, r_str_get (tool->name));
+		}
+	}
+	int results = 0;
+	RListIter *iter = args->messages? args->messages->tail: NULL;
+	for (; iter; iter = iter->p) {
+		const R2AI_Message *message = iter->data;
+		if (strcmp (r_str_get (message->role), "tool")) {
+			break;
+		}
+		results++;
+	}
+	const char *mode = raw_tools? "auto (raw)": r_list_empty (args->tools)? "query": "auto (native)";
+	R_LOG_INFO ("r2ai %s request to %s | tools: %s | tool results: %d", mode, provider->name,
+		r_strbuf_length (names)? r_strbuf_get (names): "none", results);
+	r_strbuf_free (names);
+}
+
 // the given system prompt, or r2ai.system when it is empty
 R_IPI const char *r2ai_system_prompt(RCore *core, const char *sysp) {
 	return R_STR_ISNOTEMPTY (sysp)? sysp: r_config_get (core->config, "r2ai.system");
@@ -115,6 +144,11 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 		R_LOG_ERROR ("Unknown provider: %s", provider);
 		goto cleanup;
 	}
+	const bool raw_tools = use_rawtools (core, prov, &args);
+	if (!raw_tools && !r_list_empty (args.tools) && (prov->api_type == R2AI_API_GEMINI || prov->api_type == R2AI_API_VERTEX_GEMINI)) {
+		R_LOG_ERROR ("%s has no native tool adapter in r2ai. Set r2ai.auto.raw=true to use text tool calls", prov->name);
+		goto cleanup;
+	}
 
 	if (is_vertex (prov)) {
 		const char *vtoken = r2ai_vertex_get_token (state);
@@ -136,7 +170,11 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 
 	args.system_prompt = r2ai_system_prompt (core, args.system_prompt);
 	int context_pullback = -1;
-	if (use_rawtools (core, prov, &args)) {
+	const bool trace = r_config_get_b (core->config, "r2ai.auto.trace");
+	if (trace) {
+		trace_request (prov, &args, raw_tools);
+	}
+	if (raw_tools) {
 		res = r2ai_rawtools_llmcall (cps, prov, args);
 		goto finish;
 	}
@@ -188,6 +226,15 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 
 	res = r2ai_send (cps, prov, args);
 finish:
+	if (trace) {
+		const R2AI_Message *message = res? res->message: NULL;
+		if (message) {
+			R_LOG_INFO ("r2ai reply from %s | tool calls: %d | answer text: %s", prov->name,
+				r_list_length (message->tool_calls), R_STR_ISNOTEMPTY (message->content)? "yes": "no");
+		} else {
+			R_LOG_INFO ("r2ai request to %s returned no message", prov->name);
+		}
+	}
 	if (context_pullback != -1) {
 		R2AI_Message *msg = r_list_get_n (args.messages, context_pullback);
 		free ((char *)msg->content);
