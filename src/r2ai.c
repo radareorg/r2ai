@@ -852,7 +852,7 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_set_b (core->config, "r2ai.auto.slim", true);
 	r_config_desc (core->config, "r2ai.auto.slim", "Use slim mode for auto commands (temporarily disable asm.lines.fcn and scr.utf8)");
 	r_config_set_b (core->config, "r2ai.debug", false);
-	r_config_desc (core->config, "r2ai.debug", "Enable debug output including API request/response details and curl commands");
+	r_config_desc (core->config, "r2ai.debug", "Log HTTP methods, redacted endpoints, and response status codes");
 	r_config_set_b (core->config, "r2ai.async", false);
 	r_config_desc (core->config, "r2ai.async", "Run LLM calls in background threads (see r2ai -s, -si)");
 	r_config_set_b (core->config, "r2ai.async.purge", true);

@@ -119,7 +119,6 @@ HttpResponse windows_http_post(const HTTPRequest *request) {	const char *url = r
 		r_strbuf_free (cmd);
 		return (HttpResponse){ .code = -1 };
 	}
-	R_LOG_DEBUG ("Running PowerShell: %s", cmd_str);
 	char *full_response = r_sys_cmd_str (cmd_str, NULL, NULL);
 	free (cmd_str);
 	return parse_powershell_response (full_response);
@@ -152,7 +151,6 @@ HttpResponse windows_http_get(const HTTPRequest *request) {	const char *url = re
 		r_strbuf_free (cmd);
 		return (HttpResponse){ .code = -1 };
 	}
-	R_LOG_DEBUG ("Running PowerShell: %s", cmd_str);
 	char *full_response = r_sys_cmd_str (cmd_str, NULL, NULL);
 	free (cmd_str);
 	return parse_powershell_response (full_response);

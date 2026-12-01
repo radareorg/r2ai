@@ -1,3 +1,4 @@
+#if R2__WINDOWS__
 // Helper to escape double quotes for cmd double-quoted strings
 static char *escape_cmd_double_quotes(const char *str) {
 	if (!str) {
@@ -29,6 +30,9 @@ static char *escape_cmd_double_quotes(const char *str) {
 	escaped[j] = '\0';
 	return escaped;
 }
+#else
+#define escape_cmd_double_quotes r_str_escape_sh
+#endif
 
 static HttpResponse build_and_execute_curl(const char *cmd_start, const HTTPRequest *request, const char *input_data) {	HttpResponse error = { .code = -1 };
 	int timeout = request->config.timeout;
@@ -62,11 +66,14 @@ static HttpResponse build_and_execute_curl(const char *cmd_start, const HTTPRequ
 	}
 	r_strbuf_appendf (cmd, " -w \"\\n%%{http_code}\" \"%s\"", escaped_url);
 	free (escaped_url);
+#if R2__UNIX__
+	// radare2 logs failed shell commands verbatim. Return failures via the status trailer.
+	r_strbuf_append (cmd, " || printf '\\n000'");
+#endif
 	char *cmd_str = r_strbuf_drain (cmd);
 	if (!cmd_str) {
 		return error;
 	}
-	R_LOG_DEBUG ("Running system curl: %s", cmd_str);
 	char *response = r_sys_cmd_str (cmd_str, input_data, NULL);
 
 	free (cmd_str);

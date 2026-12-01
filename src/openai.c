@@ -271,9 +271,6 @@ R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args) {
 		r2ai_msgs_free (temp_msgs);
 		return NULL;
 	}
-	if (r_config_get_b (core->config, "r2ai.debug")) {
-		eprintf ("OpenAI API response: %s\n", res);
-	}
 	RJson *jres = r_json_parse (res);
 	if (jres) {
 		const bool is_native_ollama = chat_api != R2AI_CHAT_OPENAI;

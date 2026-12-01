@@ -219,7 +219,6 @@ static const char **custom_headers(RCore *core, const char **headers, char **ext
 
 // Generic HTTP request function that handles backend selection
 static HttpResponse r2ai_http_request(const char *method, RCore *core, const char *url, const char **headers, const char *data) {
-	(void)method;
 	bool is_post = (data != NULL);
 	char *extra = NULL;
 	const char **merged = custom_headers (core, headers, &extra);
@@ -230,6 +229,20 @@ static HttpResponse r2ai_http_request(const char *method, RCore *core, const cha
 		.data = data,
 		.headers = merged
 	};
+	const bool debug = r_config_get_b (core->config, "r2ai.debug");
+	if (debug) {
+		const char *scheme = url && !r_str_ncasecmp (url, "http://", 7)? "http://":
+			(url && !r_str_ncasecmp (url, "https://", 8)? "https://": NULL);
+		const char *host = scheme? url + strlen (scheme): "";
+		const size_t authority_len = strcspn (host, "/?#");
+		if (authority_len) {
+			const char *at = r_str_rchr (host, host + authority_len - 1, '@');
+			host = at? at + 1: host;
+			eprintf ("HTTP %s %s%.*s\n", method, scheme, (int)strcspn (host, "?#\r\n"), host);
+		} else {
+			eprintf ("HTTP %s\n", method);
+		}
+	}
 
 	const char *backend = r_config_get (core->config, "r2ai.http.backend");
 	HttpRequestFunc func = select_backend (backend, is_post);
@@ -237,6 +250,9 @@ static HttpResponse r2ai_http_request(const char *method, RCore *core, const cha
 		R_LOG_ERROR ("Cannot find a valid http backend");
 	}
 	HttpResponse res = func? r2ai_http_request_with_retry (func, &request, core): (HttpResponse){ .body = NULL, .code = -1, .length = 0 };
+	if (debug) {
+		eprintf ("HTTP response status %d\n", res.code);
+	}
 	if (merged != headers) {
 		free (merged);
 	}
@@ -282,36 +298,15 @@ R_API char *r2ai_http_get(RCore *core, const char *url, const char **headers, in
 	return response.body;
 }
 
-static void dump_payload(const char *name, const char *kind, const char *data) {
-	char *tmpdir = r_file_tmpdir ();
-	char *path = r_str_newf ("%s" R_SYS_DIR "r2ai_%s_%s.json", tmpdir, name, kind);
-	r_file_dump (path, (const ut8 *)data, -1, false);
-	R_LOG_DEBUG ("%s %s saved to %s", name, kind, path);
-	free (path);
-	free (tmpdir);
-}
-
 // post a provider request, returns the body on success or NULL with the reason in error
 R_IPI char *r2ai_post(RCore *core, const char *name, const char *url, const char **headers, const char *data, int *code, char **error) {
-	dump_payload (name, "request", data);
-	if (r_config_get_b (core->config, "r2ai.debug")) {
-		RStrBuf *sb = r_strbuf_new ("curl -X POST");
-		int i;
-		for (i = 0; headers[i]; i++) {
-			r_strbuf_appendf (sb, " -H \"%s\"", headers[i]);
-		}
-		r_strbuf_appendf (sb, " -d '%s' \"%s\"", data, url);
-		eprintf ("Curl command: %s\n", r_strbuf_get (sb));
-		r_strbuf_free (sb);
-	}
 	char *res = r2ai_http_post (core, url, headers, data, code, NULL);
 	if (res && *code == 200) {
-		dump_payload (name, "response", res);
 		return res;
 	}
 	if (error) {
 		free (*error);
-		*error = r_str_newf ("%s API error %d%s%s", name, *code, res? ": ": "", r_str_get (res));
+		*error = r_str_newf ("%s API error %d", name, *code);
 	}
 	free (res);
 	return NULL;

@@ -310,7 +310,6 @@ R_IPI RList *r2ai_fetch_available_models(RCore *core, const char *provider) {
 		}
 		headers[1] = auth_header;
 	}
-	R_LOG_DEBUG ("GET %s", models_url);
 	int code = 0;
 	char *response = r2ai_http_get (core, models_url, headers, &code, NULL);
 	free (auth_header);
