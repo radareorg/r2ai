@@ -345,10 +345,10 @@ R_IPI void r2ai_async_fini(R2AI_State *state) {
 	state->async = NULL;
 }
 
-static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *system_prompt) {
+static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *system_prompt, RList *history) {
 	RCore *core = cps->core;
 	R2AITask *t = R_NEW0 (R2AITask);
-	t->messages = r2ai_msgs_new ();
+	t->messages = history? history: r2ai_msgs_new ();
 	if (kind == R2AI_TASK_AUTO) {
 		r2ai_auto_add_query (cps, t->messages, query);
 	} else {
@@ -412,8 +412,8 @@ static int queue_register(R2AITaskQueue *q, R2AITask *t) {
 	return t->id;
 }
 
-static int submit(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *sysp) {
-	R2AITask *t = task_new (cps, kind, title, query, sysp);
+static int submit(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *sysp, RList *history) {
+	R2AITask *t = task_new (cps, kind, title, query, sysp, history);
 	int id = queue_register (queue (cps), t);
 	t->thread = r_th_new (worker_task, t, 0);
 	if (t->thread) {
@@ -429,14 +429,14 @@ R_IPI int r2ai_async_query(RCorePluginSession *cps,
 	const char *title,
 	const char *query,
 	const char *sysp) {
-	return submit (cps, R2AI_TASK_QUERY, title, query, sysp);
+	return submit (cps, R2AI_TASK_QUERY, title, query, sysp, NULL);
 }
 
 R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 	const char *title,
 	const char *query,
 	const char *sysp) {
-	return submit (cps, R2AI_TASK_AUTO, title, query, sysp);
+	return submit (cps, R2AI_TASK_AUTO, title, query, sysp, NULL);
 }
 
 static void drop_task_locked(R2AITaskQueue *q, R2AITask *t);
@@ -494,6 +494,10 @@ static void show_task_list(RCorePluginSession *cps, R2AITaskView mode) {
 			const char *out = r_strbuf_get (t->output);
 			if (R_STR_ISNOTEMPTY (out)) {
 				pj_ks (pj, "output", out);
+			}
+			const char *response = final_response_locked (t);
+			if (response) {
+				pj_ks (pj, "response", response);
 			}
 			if (t->error) {
 				pj_ks (pj, "error", t->error);
@@ -787,6 +791,45 @@ static ut64 read_positive_number(const char **input) {
 	return n;
 }
 
+static void continue_query(RCorePluginSession *cps, const char *args) {
+	RCore *core = cps->core;
+	ut64 id = read_positive_number (&args);
+	char *query = r2ai_base64_decode_text (args);
+	if (!id || id > INT_MAX || R_STR_ISEMPTY (query)) {
+		r_cons_println (core->cons, "Usage: r2ai -sc <id> <base64-query>");
+		free (query);
+		return;
+	}
+
+	R2AITask *t = lookup (cps, (int)id);
+	if (!t) {
+		free (query);
+		return;
+	}
+	task_lock (t);
+	RList *history = NULL;
+	RConfig *config = core->config;
+	if (t->kind == R2AI_TASK_QUERY && final_response_locked (t)
+			&& t->submit_config == config && t->sandboxed == r_sandbox_enable (false)
+			&& !strcmp (r_str_get (t->provider), r_str_get (r_config_get (config, "r2ai.api")))
+			&& !strcmp (r_str_get (t->model), r_str_get (r_config_get (config, "r2ai.model")))) {
+		history = r2ai_msgs_new ();
+		RListIter *iter;
+		R2AI_Message *message;
+		r_list_foreach (t->messages, iter, message) {
+			r2ai_msgs_add (history, message);
+		}
+	}
+	task_unlock (t);
+	queue_unlock (queue (cps));
+	if (history) {
+		submit (cps, R2AI_TASK_QUERY, query, query, NULL, history);
+	} else {
+		r_cons_printf (core->cons, "Cannot continue task %d with the current session and model\n", (int)id);
+	}
+	free (query);
+}
+
 static void submit_frontend_result(RCorePluginSession *cps, const char *args) {
 	RCore *core = cps->core;
 	ut64 id = read_positive_number (&args);
@@ -907,6 +950,7 @@ static RCoreHelpMessage help_msg_r2ai_s = {
 	"r2ai", " -s", "list async tasks and completed output",
 	"r2ai", " -s?", "show this help",
 	"r2ai", " -sj", "list tasks as json, including completed output",
+	"r2ai", " -sc <id> <base64-query>", "continue a completed async query in a new task",
 	"r2ai", " -sq", "show only async task output",
 	"r2ai", " -sqq", "show only final replies from completed async tasks",
 	"r2ai", " -ss", "show details of the last created task",
@@ -1007,6 +1051,9 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 	case 'j':
 		service_tools (cps, false);
 		show_task_list (cps, R2AI_SHOW_JSON);
+		break;
+	case 'c':
+		continue_query (cps, arg);
 		break;
 	case 'q':
 		service_tools (cps, false);

@@ -10,6 +10,7 @@ typedef enum {
 	GEMINI_RAW,
 	FRONTEND_CHAT,
 	FRONTEND_RAW,
+	CONTINUATION,
 } Fixture;
 
 static Fixture fixture;
@@ -17,6 +18,7 @@ static int requests;
 static bool decline_first;
 static const char *expected_context;
 static const char *frontend_output = "{\"answer\":\"a; @ | `b` # café\"}\nnext line";
+static const char *followup = "Follow up; keep \"quotes\", `pdc` and café.\nSecond line.";
 
 char *r_file_home(const char *path) {
 	return NULL;
@@ -174,6 +176,37 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	const bool vertex = !strcmp (name, "vertex_gemini");
 	const RJson *messages = r_json_get (request, gemini? "contents": "messages");
 	assert (messages && messages->children.count);
+	if (fixture == CONTINUATION) {
+		const char *reply = final_reply ();
+		const RJson *user = r_json_item (messages, 1);
+		check_string (user, "role", "user");
+		check_string (user, "content", "fixture query");
+		if (!requests) {
+			assert (messages->children.count == 2);
+			reply = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+				"{\"id\":\"note\",\"function\":{\"name\":\"lookup_note\",\"arguments\":\"{}\"}}]}}]}";
+		} else {
+			const RJson *tool = r_json_item (messages, 3);
+			check_string (tool, "role", "tool");
+			check_string (tool, "content", frontend_output);
+			if (requests == 2) {
+				assert (messages->children.count == 6);
+				const RJson *assistant = r_json_item (messages, 4);
+				check_string (assistant, "role", "assistant");
+				check_string (assistant, "content", "fixture answer");
+				const RJson *next = r_json_item (messages, 5);
+				check_string (next, "role", "user");
+				check_string (next, "content", followup);
+			} else {
+				assert (requests == 1 && messages->children.count == 4);
+			}
+		}
+		requests++;
+		r_json_free (request);
+		free (copy);
+		*code = 200;
+		return strdup (reply);
+	}
 	if (!requests && fixture != PLAIN_QUERY) {
 		const char *prompt;
 		if (gemini) {
@@ -363,6 +396,55 @@ static void check_frontend_tools(RCorePluginSession *cps) {
 	assert (requests == 1);
 }
 
+static void check_query_continuation(RCorePluginSession *cps) {
+	RConfig *cfg = cps->core->config;
+	RCons *cons = cps->core->cons;
+	r_config_set_b (cfg, "r2ai.async", true);
+	r_config_set_b (cfg, "r2ai.auto.raw", false);
+	r_config_set_b (cfg, "r2ai.auto.query", false);
+	r_config_set (cfg, "r2ai.api", "ollama");
+	r_config_set (cfg, "r2ai.baseurl", "http://fixture.invalid/v1");
+	requests = 0;
+	fixture = CONTINUATION;
+	const int id = queue_frontend_task (cps, "fixture query");
+	check_frontend_wait (cps, id, 1, "{}", "note");
+	char *encoded = r_base64_encode_dyn ((const ut8 *)followup, -1);
+	char *command = r_str_newf ("-sc %d %s", id, encoded);
+	free (encoded);
+	r_cons_reset (cons);
+	cmd_r2ai (cps, command);
+	assert (strstr (r_cons_get_buffer (cons, NULL), "Cannot continue task"));
+	assert (requests == 1);
+	encoded = r_base64_encode_dyn ((const ut8 *)frontend_output, -1);
+	frontend_result (cps, id, 1, encoded);
+	free (encoded);
+	cmd_r2ai (cps, "-sa");
+	assert (requests == 2);
+
+	const char *previous_model = r_config_get (cfg, "r2ai.model");
+	char *model = strdup (r_str_get (previous_model));
+	r_config_set (cfg, "r2ai.model", "different-fixture-model");
+	r_cons_reset (cons);
+	cmd_r2ai (cps, command);
+	assert (strstr (r_cons_get_buffer (cons, NULL), "Cannot continue task"));
+	assert (requests == 2);
+	r_config_set (cfg, "r2ai.model", model);
+	free (model);
+
+	const int next = queue_frontend_task (cps, command);
+	free (command);
+	assert (next != id && requests == 3);
+	r_cons_reset (cons);
+	cmd_r2ai (cps, "-sj");
+	char *output = strdup (r_cons_get_buffer (cons, NULL));
+	RJson *status = r_json_parse (output);
+	const RJson *task = r_json_get (status, "tasks")->children.last;
+	assert (r_json_get_num (task, "id") == next);
+	check_string (task, "response", "fixture answer");
+	r_json_free (status);
+	free (output);
+}
+
 int main(int argc, char **argv) {
 	RCore *core = r_core_new ();
 	RCorePluginSession cps = { .core = core };
@@ -476,6 +558,7 @@ int main(int argc, char **argv) {
 	free (error);
 
 	check_frontend_tools (&cps);
+	check_query_continuation (&cps);
 	r2ai_fini (&cps);
 	r_core_free (core);
 	puts ("Tool round-trip fixtures passed");

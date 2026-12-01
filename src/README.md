@@ -130,6 +130,8 @@ Gemini and Vertex Gemini use native function calls in auto mode and fall back to
 
 Use `r2ai-sq` or `r2ai -sq` to display only the captured output of async tasks. Use `r2ai-sqq` or `r2ai -sqq` to see only the final replies from completed tasks. Text views render Markdown when `r2ai.markdown=true`. The JSON view (`r2ai -sj`) returns the original text.
 
+To continue a completed async query, set `r2ai.async.purge=false` and use `r2ai -sc <id> <base64-query>` with a UTF-8 follow-up encoded as standard base64. The new task carries the preceding messages, including tool calls and results. The source task must belong to the same session and provider/model and stays available until purged. The `response` field in `r2ai -sj` provides the final assistant reply separately from the captured output.
+
 ### Frontend tools
 
 Set `r2ai.async=true` and register the tools your frontend provides with `r2ai -e async.tools=<value>`. Use an OpenAI tools array such as the one below. For r2pipe and other radare2 command transports, use `base64:<encoded JSON>` to preserve quotes and command punctuation. For payloads that exceed the command transport's length limit, a frontend with access to the same filesystem can write the command to an r2 script and run `. <script>`.
