@@ -283,9 +283,17 @@ R_API void r2ai_tool_result_fini(R2AI_ToolResult *result) {
 // let the user review or edit the text before running it, returns NULL when cancelled
 static char *confirm(RCore *core, const char *text) {
 	RCons *cons = core->cons;
+	if (!r_cons_is_interactive (cons) || r_cons_is_breaked (cons)) {
+		return NULL;
+	}
 	if (strchr (text, '\n')) {
-		char *edited = r2ai_cons_editor (cons, NULL, text);
-		return edited? edited: strdup (text);
+		bool canceled = false;
+		char *edited = r2ai_cons_editor_cancelable (cons, NULL, text, &canceled);
+		if (canceled || r_cons_is_breaked (cons) || !edited || !*r_str_trim_head_ro (edited)) {
+			free (edited);
+			return NULL;
+		}
+		return edited;
 	}
 	r_cons_newline (cons);
 	r_cons_readpush (cons, text, strlen (text));
