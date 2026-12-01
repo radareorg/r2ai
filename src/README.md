@@ -94,7 +94,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 |------------------|------------------------------------------------------------------------------------------------|
 | r2ai.api         | Name of the provider e.g `openai`. List possibilities with `r2ai -e r2ai.api=?`                |
 | r2ai.model       | Model name. List possibilities with `r2ai -e r2ai.model=?`                                     |
-| r2ai.baseurl     | Provider API root. Use `/v1` for OpenAI-compatible chat or `/api` for native Ollama. |
+| r2ai.baseurl     | Full API root for providers that support a custom URL. Include the scheme and the provider's path, such as `/v1`, `/v4`, or `/api`. r2ai appends the operation path, such as `/chat/completions`. Leave empty to use the provider default. |
 | r2ai.apitype | Use chat completions (default) or the native Ollama `generate` operation. |
 | r2ai.cacheck | Warn when chat requests are not append-only and may miss provider prompt-cache hits. |
 | r2ai.max_tokens  | Maximum output tokens or maximum total tokens. Check the appropriate limits for your model     |
@@ -115,6 +115,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.http.use_files | If you get CURL argument too long error, set this to true and arguments will be stored in a file.|
 | r2ai.http.headers | Extra HTTP headers to inject in every provider request. One per line, '\n' separated, e.g. `Authorization: Bearer x\nUser-Agent: r2ai/1.0`. Defaults to `R2AI_HEADERS`. |
 
+For native Ollama chat, set the API root to a URL ending in `/api`, such as `http://localhost:11434/api`.
 
 With both `r2ai.async` and `r2ai.auto.yolo` enabled, `r2ai <question>` starts an auto task with access to radare2 tools. Pending tools run without prompting when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With yolo disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
 
@@ -307,5 +308,5 @@ When you launch LM Studio, go to developer options, Settings, and select server 
 In r2ai, as lm-studio uses an OpenAI-like API, configure:
 
 - `r2ai -e api=openai`
-- `r2ai -e baseurl=http://LM-STUDIO-IP:PORT`
+- `r2ai -e baseurl=http://LM-STUDIO-IP:PORT/v1`
 - `r2ai -e model=?` to list available models

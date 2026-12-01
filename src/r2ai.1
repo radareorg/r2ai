@@ -86,7 +86,10 @@ Name of the provider (e.g., openai). List possibilities with \fBr2ai -e r2ai.api
 Model name. List possibilities with \fBr2ai -e r2ai.model=?\fR.
 .TP
 .B r2ai.baseurl
-Provider API root. A /v1 suffix selects OpenAI-compatible chat completions; /api selects native Ollama.
+Full provider API root, including the scheme and any required path such as /v1, /v4, or /api.
+r2ai appends the operation path, such as /chat/completions.
+For native Ollama chat, use an API root ending in /api.
+Leave empty to use the provider default.
 .TP
 .B r2ai.apitype
 Use chat completions (default) or the native Ollama generate operation.

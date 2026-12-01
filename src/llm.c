@@ -58,7 +58,7 @@ R_IPI R2AI_ChatResponse *r2ai_send(RCorePluginSession *cps, const R2AIProvider *
 	}
 }
 
-static bool is_generate_api(RCore *core) {
+R_IPI bool r2ai_is_generate_api(RCore *core) {
 	const char *apitype = r_config_get (core->config, "r2ai.apitype");
 	return R_STR_ISNOTEMPTY (apitype) && !strcmp (apitype, "generate");
 }
@@ -70,7 +70,7 @@ static bool use_rawtools(RCore *core, const R2AIProvider *provider, const R2AIAr
 	if (r_config_get_b (core->config, "r2ai.auto.raw")) {
 		return true;
 	}
-	return provider && provider->api_type == R2AI_API_OLLAMA && is_generate_api (core);
+	return provider && provider->api_type == R2AI_API_OLLAMA && r2ai_is_generate_api (core);
 }
 
 // the given system prompt, or r2ai.system when it is empty
@@ -207,50 +207,28 @@ cleanup:
 	return res;
 }
 
-static char *provider_api_url(const char *host, const char *api_root, bool preserve_root) {
-	char *url = r_str_startswith (host, "http")? strdup (host): r_str_newf ("http://%s", host);
-	if (!url) {
-		return NULL;
-	}
-	r_str_trim (url);
-	size_t len = strlen (url);
-	while (len > 0 && url[len - 1] == '/') {
-		url[--len] = 0;
-	}
-	const bool has_root = r_str_endswith (url, "/v1") || r_str_endswith (url, "/api");
-	if (has_root && (preserve_root || r_str_endswith (url, api_root))) {
-		return url;
-	}
-	if (has_root) {
-		url[len - 3] = 0;
-	}
-	char *res = r_str_newf ("%s%s", url, api_root);
-	free (url);
-	return res;
-}
-
 R_IPI char *r2ai_get_provider_url(RCore *core, const char *provider) {
 	const R2AIProvider *p = r2ai_get_provider (provider);
-	if (!p) {
+	if (!p || is_vertex (p)) {
 		return NULL;
 	}
-
-	if (is_vertex (p)) {
-		return NULL;
-	}
-
-	const bool is_ollama = p->api_type == R2AI_API_OLLAMA;
-	const bool use_generate = is_ollama && is_generate_api (core);
 
 	if (p->supports_custom_baseurl) {
-		const char *host = r_config_get (core->config, "r2ai.baseurl");
-		if (R_STR_ISNOTEMPTY (host)) {
-			const char *api_root = use_generate? "/api": "/v1";
-			return provider_api_url (host, api_root, is_ollama && !use_generate);
+		const char *base_url = r_config_get (core->config, "r2ai.baseurl");
+		if (R_STR_ISNOTEMPTY (base_url)) {
+			char *url = strdup (base_url);
+			if (url) {
+				r_str_trim (url);
+				size_t len = strlen (url);
+				while (len > 0 && url[len - 1] == '/') {
+					url[--len] = 0;
+				}
+			}
+			return url;
 		}
 	}
-	if (use_generate) {
-		return provider_api_url (p->url, "/api", false);
+	if (!strcmp (provider, "ollama") && r2ai_is_generate_api (core)) {
+		return strdup (R2AI_OLLAMA_NATIVE_URL);
 	}
 
 	return p->url? strdup (p->url): NULL;
@@ -272,7 +250,8 @@ R_IPI RList *r2ai_fetch_available_models(RCore *core, const char *provider) {
 		return NULL;
 	}
 	const bool gemini = p->api_type == R2AI_API_GEMINI;
-	const bool usetags = p->api_type == R2AI_API_OLLAMA && r_str_endswith (purl, "/api");
+	const bool usetags = p->api_type == R2AI_API_OLLAMA
+		&& (r2ai_is_generate_api (core) || r_str_endswith (purl, "/api"));
 	char *api_key = p->requires_api_key? r2ai_apikeys_get (provider): NULL;
 	if (gemini && !api_key) {
 		free (purl);

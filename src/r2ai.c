@@ -708,7 +708,7 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_set_cb (core->config, "r2ai.model", R2AI_DEFAULT_MODEL, &cb_r2ai_model);
 	r_config_desc (core->config, "r2ai.model", "Model identifier for the selected provider (e.g. gpt-5-mini)");
 	r_config_set (core->config, "r2ai.baseurl", "");
-	r_config_desc (core->config, "r2ai.baseurl", "Provider API root (/v1 for OpenAI-compatible chat or /api for native Ollama)");
+	r_config_desc (core->config, "r2ai.baseurl", "Full provider API root, including the scheme and any required path");
 	r_config_set_cb (core->config, "r2ai.apitype", "chat", &cb_r2ai_apitype);
 	r_config_desc (core->config, "r2ai.apitype", "Chat completions (default) or native Ollama generate operation");
 	r_config_set_b (core->config, "r2ai.cacheck", false);

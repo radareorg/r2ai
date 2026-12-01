@@ -17,14 +17,6 @@ typedef enum {
 	R2AI_GENERATE_OLLAMA
 } R2AIChatAPI;
 
-static bool is_generate_api(RCore *core) {
-	const char *apitype = r_config_get (core->config, "r2ai.apitype");
-	if (R_STR_ISEMPTY (apitype)) {
-		return false;
-	}
-	return !strcmp (apitype, "generate");
-}
-
 static char *ollama_generate_prompt_from_messages(const RList *msgs, char **system_prompt) {
 	if (system_prompt) {
 		*system_prompt = NULL;
@@ -202,45 +194,6 @@ static char *chat_api_url(const char *base_url, R2AIChatAPI api) {
 	return r_str_newf ("%s%s", base_url, path);
 }
 
-static char *ollama_native_base(const char *base_url) {
-	if (r_str_endswith (base_url, "/api")) {
-		return strdup (base_url);
-	}
-	if (r_str_endswith (base_url, "/v1")) {
-		char *url = strdup (base_url);
-		if (!url) {
-			return NULL;
-		}
-		url[strlen (url) - 3] = 0;
-		char *res = r_str_newf ("%s/api", url);
-		free (url);
-		return res;
-	}
-	return r_str_newf ("%s/api", base_url);
-}
-
-static bool allow_ollama_fallback(RCore *core, const char *provider) {
-	if (strcmp (provider, "ollama")) {
-		return false;
-	}
-	const char *base_url = r_config_get (core->config, "r2ai.baseurl");
-	if (R_STR_ISEMPTY (base_url)) {
-		return true;
-	}
-	char *url = strdup (base_url);
-	if (!url) {
-		return false;
-	}
-	r_str_trim (url);
-	size_t len = strlen (url);
-	while (len > 0 && url[len - 1] == '/') {
-		url[--len] = 0;
-	}
-	const bool explicit_root = r_str_endswith (url, "/v1") || r_str_endswith (url, "/api");
-	free (url);
-	return !explicit_root;
-}
-
 R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args) {
 	RCore *core = cps->core;
 	const char *provider_name = args.provider;
@@ -248,7 +201,7 @@ R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args) {
 
 	const R2AIProvider *provider_info = r2ai_get_provider (provider_name);
 	const bool is_ollama_provider = provider_info && provider_info->api_type == R2AI_API_OLLAMA;
-	const bool use_generate = is_ollama_provider && is_generate_api (core);
+	const bool use_generate = is_ollama_provider && r2ai_is_generate_api (core);
 	char *base_url = r2ai_get_provider_url (core, provider_name);
 	if (!base_url) {
 		*args.error = strdup ("Failed to resolve provider URL");
@@ -285,14 +238,14 @@ R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args) {
 
 	char *res = NULL;
 	int code = 0;
-	char *fallback_base = NULL;
+	const bool allow_fallback = !strcmp (provider_name, "ollama")
+		&& R_STR_ISEMPTY (r_config_get (core->config, "r2ai.baseurl"));
 	const char *request_base = base_url;
 	bool first_request = true;
 	for (;;) {
 		char *request_json = chat_request_json (cps, &args, provider_name, model_name, temp_msgs, chat_api, first_request);
 		if (!request_json) {
 			*error = strdup ("Failed to create request JSON");
-			free (fallback_base);
 			free (auth_header);
 			free (base_url);
 			r2ai_msgs_free (temp_msgs);
@@ -302,20 +255,15 @@ R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args) {
 		res = r2ai_post (core, "openai", api_url, headers, request_json, &code, error);
 		free (request_json);
 		free (api_url);
-		if (chat_api != R2AI_CHAT_OPENAI || (code != 404 && code != 405) || !allow_ollama_fallback (core, provider_name)) {
-			break;
-		}
-		fallback_base = ollama_native_base (base_url);
-		if (!fallback_base) {
+		if (chat_api != R2AI_CHAT_OPENAI || (code != 404 && code != 405) || !allow_fallback) {
 			break;
 		}
 		R_LOG_INFO ("OpenAI-compatible Ollama endpoint unavailable; falling back to /api/chat");
 		R_FREE (*error);
-		request_base = fallback_base;
+		request_base = R2AI_OLLAMA_NATIVE_URL;
 		chat_api = R2AI_CHAT_OLLAMA;
 		first_request = false;
 	}
-	free (fallback_base);
 	free (base_url);
 
 	free (auth_header);
