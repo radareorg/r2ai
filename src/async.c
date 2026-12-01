@@ -202,9 +202,8 @@ static bool valid_tool_calls(const RList *calls) {
 }
 
 /* Some models return a tool envelope as text even with native tools enabled. */
-static void parse_frontend_tool_call(R2AITask *t, R2AI_Message *message) {
-	if (t->kind != R2AI_TASK_QUERY || r_list_empty (t->frontend_tools)
-			|| !r_list_empty (message->tool_calls) || !message->content) {
+static void parse_text_tool_call(R2AITask *t, R2AI_Message *message) {
+	if (r_list_empty (t->tools) || !r_list_empty (message->tool_calls) || !message->content) {
 		return;
 	}
 	const char *opening = "<tool_call>";
@@ -235,11 +234,11 @@ static void parse_frontend_tool_call(R2AITask *t, R2AI_Message *message) {
 	}
 	const char *name = r_json_get_str (envelope, "name");
 	const RJson *arguments = r_json_get (envelope, "arguments");
-	if (R_STR_ISNOTEMPTY (name) && strlen (name) <= 64 && arguments && arguments->type == R_JSON_OBJECT) {
+	if (name && r2ai_tool_find (t->tools, name) && arguments && arguments->type == R_JSON_OBJECT) {
 		R2AI_ToolCall *call = R_NEW0 (R2AI_ToolCall);
 		call->name = strdup (name);
 		call->arguments = r_json_to_string (arguments);
-		call->id = r_str_newf ("frontend_%d_%d", t->id, t->steps);
+		call->id = r_str_newf ("text_%d_%d", t->id, t->steps);
 		if (!message->tool_calls) {
 			message->tool_calls = r_list_newf ((RListFree)r2ai_tool_call_free);
 		}
@@ -332,8 +331,8 @@ static RThreadFunctionRet worker_task(RThread *th) {
 			r2ai_chat_response_free (res);
 			return finish (t, R2AI_TASK_ERROR, strdup ("llm call returned no response"));
 		}
-		R2AI_Message *m = res->message;
-		parse_frontend_tool_call (t, m);
+		const R2AI_Message *m = res->message;
+		parse_text_tool_call (t, (R2AI_Message *)m);
 		if (tool_loop && !valid_tool_calls (m->tool_calls)) {
 			r2ai_chat_response_free (res);
 			return finish (t, R2AI_TASK_ERROR, strdup ("llm returned an invalid tool call"));
@@ -414,8 +413,10 @@ R_IPI void r2ai_async_fini(R2AI_State *state) {
 static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *system_prompt, RList *history) {
 	RCore *core = cps->core;
 	R2AITask *t = R_NEW0 (R2AITask);
+	const bool auto_mode = kind == R2AI_TASK_AUTO;
+	const bool command_tool = r_config_get_b (core->config, "r2ai.async.r2cmd");
 	t->messages = history? history: r2ai_msgs_new ();
-	if (kind == R2AI_TASK_AUTO) {
+	if (auto_mode) {
 		r2ai_auto_add_query (cps, t->messages, query);
 	} else {
 		R2AI_Message message = { .role = "user", .content = (char *)query };
@@ -434,19 +435,32 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->title = strdup (title? title: "");
 	t->query = strdup (query? query: "");
 	// resolve the system prompt here, workers must not read the config
-	if (R_STR_ISEMPTY (system_prompt) && kind == R2AI_TASK_AUTO) {
+	if (R_STR_ISEMPTY (system_prompt) && auto_mode) {
 		t->system_prompt = r2ai_auto_system_prompt (cps);
 	} else {
-		t->system_prompt = r_str_new (r2ai_system_prompt (core, system_prompt));
+		const char *base = r2ai_system_prompt (core, system_prompt);
+		t->system_prompt = command_tool && !auto_mode
+			? r_str_newf ("%s\n\nUse r2cmd for requested radare2 commands when no other tool covers them. "
+				"For changes to the current session, apply the requested change with an available tool and verify the result.",
+				r_str_get (base))
+			: r_str_new (base);
 	}
 	const char *m = r_config_get (core->config, "r2ai.model");
 	const char *p = r_config_get (core->config, "r2ai.api");
 	t->model = m? strdup (m): NULL;
 	t->provider = p? strdup (p): NULL;
 	t->max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
-	if (kind == R2AI_TASK_AUTO) {
+	if (auto_mode || command_tool) {
 		RList *tools = r2ai_get_tools (core, cps->data);
-		t->tools = tools? r_list_clone (tools, NULL): NULL;
+		if (auto_mode) {
+			t->tools = tools? r_list_clone (tools, NULL): NULL;
+		} else {
+			const R2AI_Tool *tool = r2ai_tool_find (tools, "r2cmd");
+			if (tool) {
+				t->tools = r_list_new ();
+				r_list_append (t->tools, (void *)tool);
+			}
+		}
 	}
 	const char *frontend = r_config_get (core->config, "r2ai.async.tools");
 	frontend = r_str_trim_head_ro (r_str_get (frontend));
@@ -554,7 +568,7 @@ static void show_task_list(RCorePluginSession *cps, R2AITaskView mode) {
 			if (t->pending_tool_call_id) {
 				pj_ks (pj, "pending_tool_call_id", t->pending_tool_call_id);
 			}
-			if (t->state == R2AI_TASK_WAIT_FRONTEND) {
+			if (t->state == R2AI_TASK_WAIT_FRONTEND || t->state == R2AI_TASK_WAIT_APPROVE) {
 				pj_kn (pj, "pending_tool_sequence", t->tool_sequence);
 			}
 			const char *out = r_strbuf_get (t->output);
@@ -817,8 +831,34 @@ static R2AITask *lookup(RCorePluginSession *cps, int id) {
 	return NULL;
 }
 
-static void answer_by_id(RCorePluginSession *cps, int id, bool approve) {
+static ut64 read_positive_number(const char **input) {
+	const char *start = *input;
+	if (*start < '0' || *start > '9') {
+		return 0;
+	}
+	char *end;
+	errno = 0;
+	ut64 n = strtoull (start, &end, 10);
+	if (errno || (*end && !IS_WHITESPACE (*end))) {
+		return 0;
+	}
+	*input = r_str_trim_head_ro (end);
+	return n;
+}
+
+static void answer_by_id(RCorePluginSession *cps, const char *args, bool approve) {
 	RCore *core = cps->core;
+	const char *tail = args;
+	ut64 task_id = read_positive_number (&tail);
+	ut64 expected_sequence = 0;
+	if (tail != args && *tail >= '0' && *tail <= '9') {
+		expected_sequence = read_positive_number (&tail);
+		if (!expected_sequence || *tail || !task_id || task_id > INT_MAX) {
+			r_cons_printf (core->cons, "Usage: r2ai -s%c <id> [<sequence>]\n", approve? 'y': 'n');
+			return;
+		}
+	}
+	int id = expected_sequence? (int)task_id: (int)r_num_math (core->num, args);
 	if (id <= 0) {
 		r_cons_printf (core->cons, "Missing task id\n");
 		return;
@@ -838,24 +878,13 @@ static void answer_by_id(RCorePluginSession *cps, int id, bool approve) {
 		r_cons_printf (core->cons, "Task %d is not waiting for approval\n", id);
 		return;
 	}
+	if (expected_sequence && sequence != expected_sequence) {
+		r_cons_printf (core->cons, "No matching pending tool for task %d\n", id);
+		return;
+	}
 	if (answer_wait_approve (cps, id, sequence, approve? R2AI_TOOL_APPROVE: R2AI_TOOL_DECLINE, false)) {
 		r_cons_printf (core->cons, "%s task %d\n", approve? "Approved": "Declined", id);
 	}
-}
-
-static ut64 read_positive_number(const char **input) {
-	const char *start = *input;
-	if (*start < '0' || *start > '9') {
-		return 0;
-	}
-	char *end;
-	errno = 0;
-	ut64 n = strtoull (start, &end, 10);
-	if (errno || (*end && !IS_WHITESPACE (*end))) {
-		return 0;
-	}
-	*input = r_str_trim_head_ro (end);
-	return n;
 }
 
 static void continue_query(RCorePluginSession *cps, const char *args) {
@@ -1023,8 +1052,8 @@ static RCoreHelpMessage help_msg_r2ai_s = {
 	"r2ai", " -ss", "show details of the last created task",
 	"r2ai", " -si", "interactive: handle first actionable task",
 	"r2ai", " -si <id>", "interactive: handle only task <id>",
-	"r2ai", " -sy <id>", "approve pending tool call for task <id>",
-	"r2ai", " -sn <id>", "decline pending tool call for task <id>",
+	"r2ai", " -sy <id> [<sequence>]", "approve pending tool call for task <id>",
+	"r2ai", " -sn <id> [<sequence>]", "decline pending tool call for task <id>",
 	"r2ai", " -sr <id> <sequence> [<base64-output>]", "submit a frontend tool result and resume the task",
 	"r2ai", " -sa", "wait for tasks and run approved tools until finished or blocked on input",
 	"r2ai", " -sp", "purge finished/errored/cancelled tasks",
@@ -1111,7 +1140,7 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
 	const char *a = input? input: "";
 	const char *arg = *a? r_str_trim_head_ro (a + 1): "";
-	int id = *arg && strchr ("iynk ", *a)? r_num_math (core->num, arg): 0;
+	int id = *arg && strchr ("ik ", *a)? r_num_math (core->num, arg): 0;
 	switch (*a) {
 	case '?':
 		show_help (cps);
@@ -1134,10 +1163,10 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input) {
 		interact_once (cps, id);
 		break;
 	case 'y':
-		answer_by_id (cps, id, true);
+		answer_by_id (cps, arg, true);
 		break;
 	case 'n':
-		answer_by_id (cps, id, false);
+		answer_by_id (cps, arg, false);
 		break;
 	case 'r':
 		submit_frontend_result (cps, arg);

@@ -112,6 +112,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.auto.init_commands | Collect session context when auto mode starts. The default `i` reads binary metadata. Custom commands use the configured approval policy. Use an empty value to skip initialization. |
 | r2ai.auto.trace | Log request mode, tool names, call and result counts, and approval outcomes. The trace omits prompts, command arguments, output, and credentials. Defaults to `false`. |
 | r2ai.async | Run LLM requests in the background. Use `r2ai -sj` to poll tasks or `r2ai -sa` to wait for them. |
+| r2ai.async.r2cmd | Offer the built-in `r2cmd` tool in async queries even with `r2ai.auto.query=false`. Defaults to `false`. |
 | r2ai.async.tools | Frontend tool definitions as an OpenAI tools array. Defaults to empty. |
 | r2ai.auto.verbose | Only for auto mode `r2ai -a`. Will show the output of the tool which ran locally |
 | r2ai.auto.yolo | Set this to true if you don't want r2ai to ask you for approval before running commands sent by the LLM. This is **dangerous**. Recommendation: **leave this to false** unless you fully trust your LLM not to create havoc! |
@@ -125,6 +126,8 @@ For native Ollama chat, set the API root to a URL ending in `/api`, such as `htt
 Use `r2ai -a <question>` to let the model inspect the live radare2 session. Set `r2ai.auto.query=true` to give bare questions the same access, including setups that previously used `r2ai.async=true` and `r2ai.auto.yolo=true` for this. `r2ai.async` controls background execution. `r2ai.auto.yolo` controls approval.
 
 With async and YOLO enabled, pending tools run when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Automatic approval requires YOLO both when the task was queued and when its tools are serviced. Use `r2ai -sa` to run through pending steps in one command. It returns when remaining tasks need approval. Use `r2ai -si` to review those calls.
+
+An async frontend can enable `r2ai.async.r2cmd` to offer radare2 commands while keeping its queries outside auto mode. The `wait-approve` state in `r2ai -sj` includes the pending command and its sequence. Pass the task ID and sequence to `r2ai -sy` or `r2ai -sn` to approve or decline the displayed command.
 
 Gemini and Vertex Gemini use native function calls in auto mode and fall back to `gemini-3.5-flash-lite` if no model is selected. Set `r2ai.auto.raw=true` to use text-based tool calls.
 

@@ -157,6 +157,9 @@ Collect initial session context for each auto query. The default i reads binary 
 .B r2ai.auto.trace
 Log tool negotiation and approval. The trace omits message contents, tool arguments, and credentials (default false).
 .TP
+.B r2ai.async.r2cmd
+Offer the built-in \fBr2cmd\fR tool in async queries when \fBr2ai.auto.query=false\fR (default false). Approve or decline a pending call with \fBr2ai -sy\fR or \fBr2ai -sn\fR, followed by its task ID and optional sequence from \fBr2ai -sj\fR.
+.TP
 .B r2ai.async.tools
 OpenAI function definitions for frontend tools used by new async tasks. Supply a JSON array or prefix the base64-encoded array with \fBbase64:\fR. Poll \fBr2ai -sj\fR for tasks in the \fBwait-frontend\fR state and answer with \fBr2ai -sr\fR \fIid sequence\fR [\fIbase64-output\fR].
 .TP

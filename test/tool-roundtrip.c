@@ -12,6 +12,8 @@ typedef enum {
 	FRONTEND_RAW,
 	CONTINUATION,
 	TEXT_FRONTEND,
+	QUERY_R2CMD,
+	TEXT_R2CMD,
 	EMPTY_QUERY,
 } Fixture;
 
@@ -178,6 +180,32 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	const bool vertex = !strcmp (name, "vertex_gemini");
 	const RJson *messages = r_json_get (request, gemini? "contents": "messages");
 	assert (messages && messages->children.count);
+	if (fixture == QUERY_R2CMD || fixture == TEXT_R2CMD) {
+		const RJson *tools = r_json_get (request, "tools");
+		assert (tools && tools->children.count == 1);
+		check_string (r_json_get (r_json_item (tools, 0), "function"), "name", "r2cmd");
+		const char *reply;
+		if (!requests) {
+			check_string (messages->children.last, "content", "rename all the functions");
+			reply = fixture == TEXT_R2CMD
+				? "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"
+					"\"<tool_call>{\\\"name\\\":\\\"r2cmd\\\",\\\"arguments\\\":{\\\"command\\\":\\\"afn fixture_renamed 0x1000\\\"}}</tool_call>\"}}]}"
+				: "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+					"{\"id\":\"rename\",\"function\":{\"name\":\"r2cmd\","
+					"\"arguments\":\"{\\\"command\\\":\\\"afn fixture_renamed 0x1000\\\"}\"}}]}}]}";
+		} else {
+			check_string (r_json_item (messages, 3), "role", "tool");
+			if (requests == 2) {
+				check_string (messages->children.last, "content", followup);
+			}
+			reply = final_reply ();
+		}
+		requests++;
+		r_json_free (request);
+		free (copy);
+		*code = 200;
+		return strdup (reply);
+	}
 	if (fixture == TEXT_FRONTEND || fixture == EMPTY_QUERY) {
 		const char *reply;
 		if (fixture == EMPTY_QUERY) {
@@ -504,6 +532,49 @@ static void check_empty_and_text_replies(RCorePluginSession *cps) {
 	assert (age == check_finished_task (cps, id, "error", "error", "model finished without a reply"));
 }
 
+static void check_query_command_tool(RCorePluginSession *cps, Fixture format) {
+	RCore *core = cps->core;
+	RConfig *cfg = core->config;
+	r_config_set_b (cfg, "r2ai.auto.query", false);
+	r_config_set_b (cfg, "r2ai.auto.yolo", false);
+	r_config_set_b (cfg, "r2ai.async.r2cmd", true);
+	r_config_set_b (cfg, "r2ai.auto.raw", false);
+	r_config_set (cfg, "r2ai.async.tools", "[]");
+	r_core_cmd0 (core, "af+ 0x1000 fixture_original");
+	fixture = format;
+	requests = 0;
+	const int id = queue_frontend_task (cps, "rename all the functions");
+	assert (requests == 1);
+	check_finished_task (cps, id, "wait-approve", "kind", "query");
+	char *command = r_str_newf ("-sy %d 2", id);
+	cmd_r2ai (cps, command);
+	free (command);
+	cmd_r2ai (cps, "-sa");
+	assert (requests == 1);
+	char *functions = r_core_cmd_str (core, "afl~fixture_original");
+	assert (R_STR_ISNOTEMPTY (functions));
+	free (functions);
+
+	command = r_str_newf ("-sy %d 1", id);
+	cmd_r2ai (cps, command);
+	free (command);
+	cmd_r2ai (cps, "-sa");
+	assert (requests == 2);
+	check_finished_task (cps, id, "complete", "response", "fixture answer");
+	functions = r_core_cmd_str (core, "afl~fixture_renamed");
+	assert (R_STR_ISNOTEMPTY (functions));
+	free (functions);
+	r_core_cmd0 (core, "af- 0x1000");
+
+	char *encoded = r_base64_encode_dyn ((const ut8 *)followup, -1);
+	command = r_str_newf ("-sc %d %s", id, encoded);
+	free (encoded);
+	const int next = queue_frontend_task (cps, command);
+	free (command);
+	assert (requests == 3 && next != id);
+	check_finished_task (cps, next, "complete", "response", "fixture answer");
+}
+
 int main(int argc, char **argv) {
 	RCore *core = r_core_new ();
 	RCorePluginSession cps = { .core = core };
@@ -623,6 +694,8 @@ int main(int argc, char **argv) {
 	check_frontend_tools (&cps);
 	check_query_continuation (&cps);
 	check_empty_and_text_replies (&cps);
+	check_query_command_tool (&cps, QUERY_R2CMD);
+	check_query_command_tool (&cps, TEXT_R2CMD);
 	r2ai_fini (&cps);
 	r_core_free (core);
 	puts ("Tool round-trip fixtures passed");

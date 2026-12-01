@@ -62,6 +62,7 @@ static char *r2ai_default_auto_prompt(void) {
 		"Tool use\n"
 		"- If the user asks you to inspect this binary or the current address, gather missing evidence from the live session. "
 		"Use r2cmd first for direct radare2 commands. Use execute_js only when the inspection needs scripting and that tool is available.\n"
+		"- If the user asks you to make a change in the current session, use the available tools to apply the change and verify the result.\n"
 		"- If the user only asks how to inspect a binary, explain the commands they can run without calling tools. "
 		"If they also ask you to inspect the live session, perform that inspection and explain what you ran.\n"
 		"- For example, to check this binary's architecture and bitness, call r2cmd with `iI~arch,bits` if those facts are missing. "
@@ -857,6 +858,8 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.async", "Run LLM calls in background threads (see r2ai -s, -si)");
 	r_config_set_b (core->config, "r2ai.async.purge", true);
 	r_config_desc (core->config, "r2ai.async.purge", "Drop completed/errored/cancelled async tasks after status listings");
+	r_config_set_b (core->config, "r2ai.async.r2cmd", false);
+	r_config_desc (core->config, "r2ai.async.r2cmd", "Offer the built-in r2cmd tool in async queries outside auto mode");
 	r_config_set_cb (core->config, "r2ai.async.tools", "", cb_r2ai_async_tools);
 	r_config_desc (core->config, "r2ai.async.tools", "Frontend-owned functions for async tasks (OpenAI tools JSON array or base64: encoded JSON)");
 	r_config_lock (core->config, true);
@@ -897,6 +900,7 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r_config_rm (core->config, "r2ai.debug");
 	r_config_rm (core->config, "r2ai.async");
 	r_config_rm (core->config, "r2ai.async.purge");
+	r_config_rm (core->config, "r2ai.async.r2cmd");
 	r_config_rm (core->config, "r2ai.async.tools");
 	r_config_lock (core->config, true);
 
