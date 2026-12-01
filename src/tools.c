@@ -32,7 +32,8 @@ R_API char *strip_command_comment(const char *input, char **comment_out) {
 // Define the radare2 command tool
 static R2AI_Tool r2cmd_tool = {
 	.name = "r2cmd",
-	.description = "Run a radare2 command in the current session and return its output. Use this for direct inspection of the loaded binary or current address.",
+	.description = "First choice for direct inspection of the loaded binary or current address. "
+		"Run a radare2 command in the current session and return its output.",
 	.parameters = "{"
 		"\"type\": \"object\","
 		"\"properties\": {"
@@ -47,7 +48,8 @@ static R2AI_Tool r2cmd_tool = {
 
 static R2AI_Tool qjs_tool = {
 	.name = "execute_js",
-	.description = "Run JavaScript for inspections that need scripting. Use r2.cmd(COMMAND) to run radare2 commands and r2.log(MESSAGE) to return output.",
+	.description = "Run JavaScript when an inspection needs scripting. Use r2cmd for direct commands. "
+		"Inside a script, use r2.cmd(COMMAND) to run commands and r2.log(MESSAGE) to return output.",
 	.parameters = "{"
 		"\"type\": \"object\","
 		"\"properties\": {"

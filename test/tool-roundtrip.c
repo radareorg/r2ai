@@ -103,12 +103,31 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	assert (request);
 	const RJson *messages = r_json_get (request, fixture == GEMINI_RAW? "contents": "messages");
 	assert (messages && messages->children.count);
+	if (!requests && fixture != PLAIN_QUERY) {
+		const char *prompt;
+		if (fixture == GEMINI_RAW) {
+			const RJson *system = r_json_get (request, "systemInstruction");
+			prompt = r_json_get_str (r_json_item (r_json_get (system, "parts"), 0), "text");
+		} else if (fixture == ANTHROPIC_CHAT) {
+			prompt = r_json_get_str (request, "system");
+		} else {
+			const RJson *system = r_json_item (messages, 0);
+			check_string (system, "role", "system");
+			prompt = r_json_get_str (system, "content");
+		}
+		assert (prompt && strstr (prompt, "Use r2cmd first for direct radare2 commands"));
+		assert (strstr (prompt, "explain the commands they can run without calling tools"));
+	}
 	const RJson *tools = r_json_get (request, "tools");
 	if (fixture == PLAIN_QUERY || fixture == GEMINI_RAW) {
 		assert (!tools);
 	} else {
 		const RJson *tool = tools? r_json_item (tools, 0): NULL;
-		check_string (fixture == ANTHROPIC_CHAT? tool: r_json_get (tool, "function"), "name", "r2cmd");
+		if (fixture != ANTHROPIC_CHAT) {
+			tool = r_json_get (tool, "function");
+		}
+		check_string (tool, "name", "r2cmd");
+		assert (strstr (r_str_get (r_json_get_str (tool, "description")), "First choice for direct inspection"));
 	}
 	if (expected_context && !requests) {
 		const RJson *user = r_json_item (messages, messages->children.count - 1);

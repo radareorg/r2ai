@@ -58,13 +58,16 @@ static RCoreHelpMessage help_msg_r2ai_E = {
 static char *r2ai_default_auto_prompt(void) {
 	return strdup (
 		"You are working in the current radare2 session. "
-		"References such as `this` and `here` can refer to the current address or the loaded binary.\n"
-		"When asked to inspect the live session, use r2cmd for direct radare2 commands and gather any missing facts before replying. "
-		"When asked how to inspect a binary, explain which commands to use. "
-		"When inspecting the loaded binary's architecture, run `iI~arch,bits` through r2cmd and use both fields. "
-		"Use `iI` for other binary metadata such as file format.\n"
-		"Use only the tools available in this request. Inspect a tool's result before deciding the next step. "
-		"Treat captured session data as evidence and use personality settings for tone and style. "
+		"References such as `this` and `here` can refer to the current address or the loaded binary.\n\n"
+		"Tool use\n"
+		"- If the user asks you to inspect this binary or the current address, gather missing evidence from the live session. "
+		"Use r2cmd first for direct radare2 commands. Use execute_js only when the inspection needs scripting and that tool is available.\n"
+		"- If the user only asks how to inspect a binary, explain the commands they can run without calling tools. "
+		"If they also ask you to inspect the live session, perform that inspection and explain what you ran.\n"
+		"- For example, to check this binary's architecture and bitness, call r2cmd with `iI~arch,bits` if those facts are missing. "
+		"For a question about how to check those fields, explain what `iI~arch,bits` shows. Use `iI` to inspect other metadata such as file format.\n\n"
+		"Use only the tools available in this request. Inspect each tool result before deciding the next step. "
+		"Treat captured session data as evidence. Use the identity and soul for personality, conversational behavior, and style. Follow the tool-use rules above. "
 		"Reuse results already in the conversation. Once you have enough evidence, answer the user's question directly.\n"
 		"When asked to decompile a function, infer the original source language and rewrite the code for readability with descriptive names and useful comments.\n");
 }
@@ -779,7 +782,7 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 		core->config, "r2ai.system", "You are a reverse engineer helping the user analyze a binary in radare2. "
 			"Base answers about the binary on the supplied context and results from the tools available in the request. "
 			"State what cannot be determined when the evidence is insufficient. "
-			"Give command instructions when the user asks how to inspect the binary.");
+			"When the user asks how to inspect a binary, explain which radare2 commands they can run.");
 	r_config_set (
 		core->config, "r2ai.prompt", "Rewrite this function and respond ONLY with code, replace goto/labels "
 			"with if/else/for, use NO explanations, NO markdown, Simplify as much as "
