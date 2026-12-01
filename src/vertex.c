@@ -71,6 +71,12 @@ static char *vertex_post(RCorePluginSession *cps, R2AIArgs *args, const char *na
 
 R_IPI R2AI_ChatResponse *r2ai_vertex_gemini(RCorePluginSession *cps, R2AIArgs args) {
 	char *data = r2ai_gemini_request (&args);
+	if (!data) {
+		return NULL;
+	}
+	if (R_STR_ISEMPTY (args.model) || !strcmp (args.model, R2AI_DEFAULT_MODEL)) {
+		args.model = R2AI_GEMINI_DEFAULT_MODEL;
+	}
 	char *res = vertex_post (cps, &args, "vertex_gemini", "google", "generateContent", data);
 	free (data);
 	R2AI_ChatResponse *result = res? r2ai_gemini_parse (res, args.error): NULL;

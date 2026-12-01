@@ -124,7 +124,7 @@ Use `r2ai -a <question>` to let the model inspect the live radare2 session. Set 
 
 With async and YOLO enabled, pending tools run when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With YOLO disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
 
-Gemini and Vertex Gemini use `r2ai.auto.raw=true` for auto mode because their r2ai adapters support text requests.
+Gemini and Vertex Gemini use native function calls in auto mode and fall back to `gemini-3.5-flash-lite` if no model is selected. Set `r2ai.auto.raw=true` to use text-based tool calls.
 
 Use `r2ai-sq` or `r2ai -sq` to display only the captured output of async tasks. Use `r2ai-sqq` or `r2ai -sqq` to see only the final replies from completed tasks. Text views render Markdown when `r2ai.markdown=true`. The JSON view (`r2ai -sj`) returns the original text.
 

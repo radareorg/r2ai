@@ -145,10 +145,6 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 		goto cleanup;
 	}
 	const bool raw_tools = use_rawtools (core, prov, &args);
-	if (!raw_tools && !r_list_empty (args.tools) && (prov->api_type == R2AI_API_GEMINI || prov->api_type == R2AI_API_VERTEX_GEMINI)) {
-		R_LOG_ERROR ("%s has no native tool adapter in r2ai. Set r2ai.auto.raw=true to use text tool calls", prov->name);
-		goto cleanup;
-	}
 
 	if (is_vertex (prov)) {
 		const char *vtoken = r2ai_vertex_get_token (state);

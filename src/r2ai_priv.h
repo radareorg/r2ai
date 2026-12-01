@@ -14,6 +14,8 @@ typedef enum {
 } R2AI_API_Type;
 
 #define R2AI_OLLAMA_NATIVE_URL "http://localhost:11434/api"
+#define R2AI_GEMINI_DEFAULT_MODEL "gemini-3.5-flash-lite"
+#define R2AI_GEMINI_PART "gemini_part"
 
 /* Async task subsystem (see ASYNC.md) */
 typedef enum {
@@ -114,6 +116,10 @@ R_IPI R2AI_ChatResponse *r2ai_send(RCorePluginSession *cps, const R2AIProvider *
 R_IPI char *r2ai_post(RCore *core, const char *name, const char *url, const char **headers, const char *data, int *code, char **error);
 R_IPI char *r2ai_gemini_request(const R2AIArgs *args);
 R_IPI R2AI_ChatResponse *r2ai_gemini_parse(char *json, char **error);
+static inline bool r2ai_message_has_gemini_parts(const R2AI_Message *message) {
+	const R2AI_ContentBlock *first = message->content_blocks? r_list_first (message->content_blocks): NULL;
+	return first && !strcmp (r_str_get (first->type), R2AI_GEMINI_PART);
+}
 R_IPI char *r2ai_anthropic_request(const R2AIArgs *args, bool vertex);
 R_IPI R2AI_ChatResponse *r2ai_rawtools_llmcall(RCorePluginSession *cps, const R2AIProvider *p, R2AIArgs args);
 R_IPI char *r2ai_get_provider_url(RCore *core, const char *provider);

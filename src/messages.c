@@ -1,6 +1,6 @@
 /* r2ai - Copyright 2023-2026 dnakov, pancake */
 
-#include "r2ai.h"
+#include "r2ai_priv.h"
 
 R_API void r2ai_tool_call_free(R2AI_ToolCall *tc) {
 	if (tc) {
@@ -277,7 +277,7 @@ R_API char *r2ai_msgs_to_anthropic_json(const RList *msgs) {
 		}
 		pj_ks (pj, "role", role);
 
-		if (msg->content_blocks) {
+		if (msg->content_blocks && !r2ai_message_has_gemini_parts (msg)) {
 			pj_ka (pj, "content"); // Start content array
 			RListIter *iter;
 			R2AI_ContentBlock *block;

@@ -6,6 +6,7 @@ typedef enum {
 	OPENAI_CHAT,
 	OLLAMA_CHAT,
 	ANTHROPIC_CHAT,
+	GEMINI_CHAT,
 	GEMINI_RAW,
 } Fixture;
 
@@ -55,11 +56,50 @@ static const char *final_reply(void) {
 		return "{\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}";
 	case ANTHROPIC_CHAT:
 		return "{\"content\":[{\"type\":\"text\",\"text\":\"fixture answer\"}]}";
+	case GEMINI_CHAT:
+		return "{\"candidates\":[{\"content\":{\"parts\":["
+			"{\"text\":\"fixture reasoning\",\"thought\":true},{\"text\":\"fixture \"},{\"text\":\"answer\"}]}}]}";
 	case GEMINI_RAW:
 		return "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture answer\"}]}}]}";
 	default:
 		return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}]}";
 	}
+}
+
+static void check_gemini_results(const RJson *messages, bool vertex) {
+	assert (messages->children.count == 3);
+	const RJson *model = r_json_item (messages, 1);
+	check_string (model, "role", "model");
+	const RJson *parts = r_json_get (model, "parts");
+	const size_t first_index = vertex? 0: 1;
+	assert (parts && parts->children.count == first_index + 2);
+	if (!vertex) {
+		check_string (r_json_item (parts, 0), "text", "fixture introduction");
+	}
+	const RJson *first_part = r_json_item (parts, first_index);
+	check_string (first_part, "thoughtSignature", "c2lnbmF0dXJl");
+	const RJson *first_call = r_json_get (first_part, "functionCall");
+	const RJson *second_call = r_json_get (r_json_item (parts, first_index + 1), "functionCall");
+	check_string (r_json_get (first_call, "args"), "command", "?e fixture_a");
+	check_string (r_json_get (second_call, "args"), "command", "?e fixture_b");
+
+	const RJson *user = r_json_item (messages, 2);
+	check_string (user, "role", "user");
+	parts = r_json_get (user, "parts");
+	assert (parts && parts->children.count == 2);
+	const RJson *first = r_json_get (r_json_item (parts, 0), "functionResponse");
+	const RJson *second = r_json_get (r_json_item (parts, 1), "functionResponse");
+	check_string (first, "name", "r2cmd");
+	check_string (second, "name", "r2cmd");
+	if (vertex) {
+		assert (!r_json_get (first_call, "id") && !r_json_get (first, "id"));
+	} else {
+		check_string (first_call, "id", "provider_first");
+		check_string (first, "id", "provider_first");
+	}
+	assert (!r_json_get (second_call, "id") && !r_json_get (second, "id"));
+	assert (strstr (r_str_get (r_json_get_str (r_json_get (first, "response"), "output")), "fixture_a"));
+	assert (strstr (r_str_get (r_json_get_str (r_json_get (second, "response"), "output")), "fixture_b"));
 }
 
 static void check_results(const RJson *messages) {
@@ -101,11 +141,13 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	char *copy = strdup (data);
 	RJson *request = r_json_parse (copy);
 	assert (request);
-	const RJson *messages = r_json_get (request, fixture == GEMINI_RAW? "contents": "messages");
+	const bool gemini = fixture == GEMINI_CHAT || fixture == GEMINI_RAW;
+	const bool vertex = !strcmp (name, "vertex_gemini");
+	const RJson *messages = r_json_get (request, gemini? "contents": "messages");
 	assert (messages && messages->children.count);
 	if (!requests && fixture != PLAIN_QUERY) {
 		const char *prompt;
-		if (fixture == GEMINI_RAW) {
+		if (gemini) {
 			const RJson *system = r_json_get (request, "systemInstruction");
 			prompt = r_json_get_str (r_json_item (r_json_get (system, "parts"), 0), "text");
 		} else if (fixture == ANTHROPIC_CHAT) {
@@ -123,7 +165,17 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 		assert (!tools);
 	} else {
 		const RJson *tool = tools? r_json_item (tools, 0): NULL;
-		if (fixture != ANTHROPIC_CHAT) {
+		if (fixture == GEMINI_CHAT) {
+			const RJson *declarations = r_json_get (tool, "functionDeclarations");
+			assert (declarations && declarations->children.count == 2);
+			check_string (r_json_item (declarations, 1), "name", "execute_js");
+			tool = r_json_item (declarations, 0);
+			const RJson *parameters = r_json_get (tool, "parametersJsonSchema");
+			check_string (parameters, "type", "object");
+			const RJson *properties = r_json_get (parameters, "properties");
+			check_string (r_json_get (properties, "command"), "type", "string");
+			assert (strstr (url, "/models/" R2AI_GEMINI_DEFAULT_MODEL ":generateContent"));
+		} else if (fixture != ANTHROPIC_CHAT) {
 			tool = r_json_get (tool, "function");
 		}
 		check_string (tool, "name", "r2cmd");
@@ -137,13 +189,24 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	}
 	if (requests) {
 		assert (requests == 1 && fixture != PLAIN_QUERY);
-		check_results (messages);
+		if (fixture == GEMINI_CHAT) {
+			check_gemini_results (messages, vertex);
+		} else {
+			check_results (messages);
+		}
 	}
-	const char *reply = !requests++ && fixture != PLAIN_QUERY? tool_reply (): final_reply ();
+	const bool send_call = !requests++ && fixture != PLAIN_QUERY;
 	r_json_free (request);
 	free (copy);
 	*code = 200;
-	return strdup (reply);
+	if (send_call && fixture == GEMINI_CHAT) {
+		return r_str_newf ("{\"candidates\":[{\"content\":{\"parts\":[%s"
+			"{\"thoughtSignature\":\"c2lnbmF0dXJl\",\"functionCall\":{%s\"name\":\"r2cmd\",\"args\":{\"command\":\"?e fixture_a\"}}},"
+			"{\"functionCall\":{\"name\":\"r2cmd\",\"args\":{\"command\":\"?e fixture_b\"}}}]}}]}",
+			vertex? "": "{\"text\":\"fixture introduction\"},",
+			vertex? "": "\"id\":\"provider_first\",");
+	}
+	return strdup (send_call? tool_reply (): final_reply ());
 }
 
 int main(int argc, char **argv) {
@@ -224,11 +287,26 @@ int main(int argc, char **argv) {
 	assert (requests == 2);
 
 	requests = 0;
-	fixture = GEMINI_RAW;
+	fixture = GEMINI_CHAT;
 	r_sys_setenv ("GEMINI_API_KEY", "fixture");
 	r_config_set (cfg, "r2ai.api", "gemini");
 	cmd_r2ai (&cps, "-a fixture query");
-	assert (!requests);
+	assert (requests == 2);
+	const R2AI_Message *answer = r_list_last (state->conversation);
+	assert (!strcmp (answer->content, "fixture answer"));
+	assert (!strcmp (answer->reasoning_content, "fixture reasoning"));
+
+	requests = 0;
+	r_config_set (cfg, "r2ai.api", "vertex");
+	r_config_set_b (cfg, "r2ai.async", true);
+	cmd_r2ai (&cps, "-a fixture query");
+	cmd_r2ai (&cps, "-sa");
+	assert (requests == 2);
+
+	requests = 0;
+	fixture = GEMINI_RAW;
+	r_config_set (cfg, "r2ai.api", "gemini");
+	r_config_set_b (cfg, "r2ai.async", false);
 	r_config_set_b (cfg, "r2ai.auto.raw", true);
 	cmd_r2ai (&cps, "-a fixture query");
 	assert (requests == 2);
@@ -236,6 +314,12 @@ int main(int argc, char **argv) {
 	r_config_set (cfg, "r2ai.api", "vertex");
 	cmd_r2ai (&cps, "-a fixture query");
 	assert (requests == 2);
+
+	char malformed[] = "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":42}]}}]}";
+	char *error = NULL;
+	assert (!r2ai_gemini_parse (malformed, &error));
+	assert (error && strstr (error, "function call"));
+	free (error);
 
 	r2ai_fini (&cps);
 	r_core_free (core);
