@@ -31,7 +31,7 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -qj", "list available query prompts in JSON",
 	"r2ai", " -q [name] (inst)", "run predefined prompt with optional instructions",
 	"r2ai", " -r", "enter the chat repl",
-	"r2ai", " -s[?ijqynak*]", "async task queue: list, show, interact, approve, decline, kill (see r2ai -s?)",
+	"r2ai", " -s[?ijqynrak*]", "async task queue and tool results (see r2ai -s?)",
 	"r2ai", " -L", "show chat logs (See -Lj for json)",
 	"r2ai", " -C", "compact conversation history",
 	"r2ai", " -LR", "create a log report",
@@ -612,6 +612,20 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	}
 }
 
+static bool cb_r2ai_async_tools(void *user, void *data) {
+	const RConfigNode *node = data;
+	const char *value = r_str_trim_head_ro (node->value);
+	if (!*value) {
+		return true;
+	}
+	RList *tools = r2ai_frontend_tools_parse (value);
+	if (!tools) {
+		return false;
+	}
+	r2ai_tools_free (tools);
+	return true;
+}
+
 static bool cb_r2ai_api(void *user, void *data) {
 	RCore *core = (RCore *)user;
 	RConfigNode *node = (RConfigNode *)data;
@@ -799,7 +813,7 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_set_b (core->config, "r2ai.stream", false);
 	r_config_desc (core->config, "r2ai.stream", "Enable streaming responses from the LLM (true/false)");
 	r_config_set_i (core->config, "r2ai.auto.max_runs", 50);
-	r_config_desc (core->config, "r2ai.auto.max_runs", "Maximum number of automated steps/runs in auto mode");
+	r_config_desc (core->config, "r2ai.auto.max_runs", "Maximum model requests per auto-mode or async frontend tool loop");
 	r_config_set_b (core->config, "r2ai.auto.verbose", true);
 	r_config_desc (core->config, "r2ai.auto.verbose", "Show tool output when running automated actions");
 	r_config_set (core->config, "r2ai.auto.init_commands", "i"); // "aaa;iI;afl~[3]"
@@ -843,6 +857,8 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.async", "Run LLM calls in background threads (see r2ai -s, -si)");
 	r_config_set_b (core->config, "r2ai.async.purge", true);
 	r_config_desc (core->config, "r2ai.async.purge", "Drop completed/errored/cancelled async tasks after status listings");
+	r_config_set_cb (core->config, "r2ai.async.tools", "", cb_r2ai_async_tools);
+	r_config_desc (core->config, "r2ai.async.tools", "Frontend-owned functions for async tasks (OpenAI tools JSON array or base64: encoded JSON)");
 	r_config_lock (core->config, true);
 
 	r2ai_async_init (state);
@@ -881,6 +897,7 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r_config_rm (core->config, "r2ai.debug");
 	r_config_rm (core->config, "r2ai.async");
 	r_config_rm (core->config, "r2ai.async.purge");
+	r_config_rm (core->config, "r2ai.async.tools");
 	r_config_lock (core->config, true);
 
 	r2ai_conversation_free (state);

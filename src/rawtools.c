@@ -4,8 +4,7 @@
 #include "r2ai.h"
 #include "r2ai_priv.h"
 
-// Function to build the rawtools prompt with available tools
-static const char *RAWTOOLS_PROMPT =
+static const char *R2CMD_PROMPT =
 	"Common radare2 commands you can use with r2cmd:\n"
 	"- i: Show binary information\n"
 	"- iI: Show detailed binary info\n"
@@ -19,8 +18,7 @@ static const char *RAWTOOLS_PROMPT =
 	"To run radare2 commands, use the r2cmd tool with JSON arguments.\n\n"
 	"TOOL: r2cmd\n"
 	"USAGE: TOOL: r2cmd {\"command\": \"your_command_here\"}\n\n"
-	"Example: TOOL: r2cmd {\"command\": \"i\"}\n\n"
-	"If you don't need to run commands, just answer directly.\n\n";
+	"Example: TOOL: r2cmd {\"command\": \"i\"}\n";
 
 // Function to parse raw tool call from response text
 static bool parse_raw_tool_call(const char *response, char **tool_name, char **tool_args) {
@@ -97,10 +95,24 @@ R_IPI R2AI_ChatResponse *r2ai_rawtools_llmcall(RCorePluginSession *cps, const R2
 		}
 	}
 
-	char *base_prompt = init_output
-		? r_str_newf ("%s\n\n%s\n\n%s", user_system, init_output, RAWTOOLS_PROMPT)
-		: r_str_newf ("%s\n\n%s", user_system, RAWTOOLS_PROMPT);
+	RStrBuf *prompt = r_strbuf_new (user_system);
+	if (init_output) {
+		r_strbuf_appendf (prompt, "\n\n%s", init_output);
+	}
 	free (init_output);
+	r_strbuf_append (prompt, "\n\nTo call a tool, write TOOL: <name> <JSON arguments> on its own line. "
+		"If you do not need a tool, answer directly.\n");
+	RListIter *iter;
+	const R2AI_Tool *tool;
+	r_list_foreach (args.tools, iter, tool) {
+		if (!strcmp (tool->name, "r2cmd")) {
+			r_strbuf_appendf (prompt, "\n%s", R2CMD_PROMPT);
+		} else {
+			r_strbuf_appendf (prompt, "\nTool %s: %s\nParameter schema: %s\n",
+				tool->name, r_str_get (tool->description), r_str_get (tool->parameters));
+		}
+	}
+	char *base_prompt = r_strbuf_drain (prompt);
 	char *enhanced_system_prompt = r2ai_claw_system_prompt (base_prompt);
 	free (base_prompt);
 
@@ -123,20 +135,6 @@ R_IPI R2AI_ChatResponse *r2ai_rawtools_llmcall(RCorePluginSession *cps, const R2
 	if (parse_raw_tool_call (response->message->content, &tool_name, &tool_args)) {
 		R_LOG_DEBUG ("Raw tool call detected: %s with args: %s", tool_name, tool_args);
 
-		RList *tools = r2ai_get_tools (cps->core, cps->data);
-		bool tool_found = false;
-
-		if (tools) {
-			RListIter *iter;
-			R2AI_Tool *tool;
-			r_list_foreach (tools, iter, tool) {
-				if (tool->name && !strcmp (tool->name, tool_name)) {
-					tool_found = true;
-					break;
-				}
-			}
-		}
-
 		R2AI_Message *modified_message = R_NEW0 (R2AI_Message);
 		if (!modified_message) {
 			free (tool_name);
@@ -145,7 +143,7 @@ R_IPI R2AI_ChatResponse *r2ai_rawtools_llmcall(RCorePluginSession *cps, const R2
 		}
 		modified_message->role = strdup ("assistant");
 
-		if (tool_found) {
+		if (r2ai_tool_find (args.tools, tool_name)) {
 			char *content = strdup (response->message->content? response->message->content: "");
 			if (content) {
 				char *tool_line = strstr (content, "TOOL: ");

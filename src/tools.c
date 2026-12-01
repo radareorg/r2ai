@@ -1,6 +1,7 @@
 /* Copyright r2ai - 2023-2026 - pancake */
 
 #include "r2ai_priv.h"
+#include <limits.h>
 
 R_API char *strip_command_comment(const char *input, char **comment_out) {
 	const char *hash_pos = strchr (input, '#');
@@ -82,71 +83,144 @@ R_API RList *r2ai_get_tools(RCore *core, R2AI_State *state) {
 	return state->tools;
 }
 
-// Function to parse input tools_json (OpenAI format) into R2AI_Tool list
-R_API RList *r2ai_tools_parse(const char *tools_json) {
-	if (!tools_json) {
+R_IPI const R2AI_Tool *r2ai_tool_find(const RList *tools, const char *name) {
+	RListIter *iter;
+	const R2AI_Tool *tool;
+	r_list_foreach (tools, iter, tool) {
+		if (tool->name && !strcmp (tool->name, name)) {
+			return tool;
+		}
+	}
+	return NULL;
+}
+
+R_IPI char *r2ai_base64_decode_text(const char *encoded) {
+	size_t len = strlen (encoded);
+	if (len > INT_MAX || len % 4) {
 		return NULL;
 	}
+	if (!len) {
+		return strdup ("");
+	}
+	int decoded_len;
+#if R2_ABIVERSION >= 82
+	ut8 *decoded = r_base64_decode_dyn (encoded, (int)len, &decoded_len, true);
+#else
+	ut8 *decoded = r_base64_decode_dyn (encoded, (int)len, &decoded_len);
+	/* Older decoders can accept malformed input. Check the canonical encoding. */
+	if (decoded) {
+		char *canonical = r_base64_encode_dyn (decoded, decoded_len);
+		bool valid = canonical && !strcmp (encoded, canonical);
+		free (canonical);
+		if (!valid) {
+			free (decoded);
+			return NULL;
+		}
+	}
+#endif
+	if (decoded && memchr (decoded, 0, decoded_len)) {
+		free (decoded);
+		return NULL;
+	}
+	return (char *)decoded;
+}
 
-	RJson *json = r_json_parse ((char *)tools_json);
+static void tool_free(void *data) {
+	R2AI_Tool *tool = data;
+	free (tool->name);
+	free (tool->description);
+	free (tool->parameters);
+	free (tool);
+}
+
+// Parse OpenAI function definitions. Frontend registration validates the whole list.
+static RList *parse_tools(char *tools_json, bool frontend) {
+	RJson *json = r_json_parse (tools_json);
 	if (!json || json->type != R_JSON_ARRAY) {
 		R_LOG_ERROR ("Invalid tools JSON format - expected array");
 		r_json_free (json);
 		return NULL;
 	}
 
-	RList *tools = r_list_new ();
+	RList *tools = r_list_newf (tool_free);
 	if (!tools) {
 		r_json_free (json);
 		return NULL;
 	}
-	tools->free = (RListFree)free; // Tools are dynamically allocated
-
-	for (size_t i = 0; i < json->children.count; i++) {
-		const RJson *tool_json = r_json_item (json, i);
-		if (!tool_json || tool_json->type != R_JSON_OBJECT) {
+	const RJson *entry;
+	for (entry = json->children.first; entry; entry = entry->next) {
+		const char *type = entry->type == R_JSON_OBJECT? r_json_get_str (entry, "type"): NULL;
+		const RJson *function = type && !strcmp (type, "function")? r_json_get (entry, "function"): NULL;
+		const char *name = function && function->type == R_JSON_OBJECT? r_json_get_str (function, "name"): NULL;
+		if (!name) {
+			if (frontend) {
+				R_LOG_ERROR ("Expected an OpenAI function definition with a name in r2ai.async.tools");
+				goto invalid;
+			}
 			continue;
 		}
-
-		const RJson *type = r_json_get (tool_json, "type");
-		if (!type || type->type != R_JSON_STRING || strcmp (type->str_value, "function") != 0) {
-			continue;
-		}
-
-		const RJson *function = r_json_get (tool_json, "function");
-		if (!function || function->type != R_JSON_OBJECT) {
-			continue;
-		}
-
-		const RJson *name = r_json_get (function, "name");
 		const RJson *description = r_json_get (function, "description");
 		const RJson *parameters = r_json_get (function, "parameters");
-
-		if (!name || name->type != R_JSON_STRING) {
-			continue;
+		if (frontend) {
+			if (!*name || strlen (name) > 64
+					|| name[strspn (name, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")]) {
+				R_LOG_ERROR ("Invalid frontend tool name: %s", name);
+				goto invalid;
+			}
+			if (!strcmp (name, r2cmd_tool.name) || !strcmp (name, qjs_tool.name) || r2ai_tool_find (tools, name)) {
+				R_LOG_ERROR ("Reserved or duplicate frontend tool name: %s", name);
+				goto invalid;
+			}
+			if ((description && description->type != R_JSON_STRING) || (parameters && parameters->type != R_JSON_OBJECT)) {
+				R_LOG_ERROR ("Expected a string description and an object parameter schema for frontend tool %s", name);
+				goto invalid;
+			}
 		}
-
 		R2AI_Tool *tool = R_NEW0 (R2AI_Tool);
-		tool->name = strdup (name->str_value);
+		tool->name = strdup (name);
 
 		if (description && description->type == R_JSON_STRING) {
 			tool->description = strdup (description->str_value);
 		}
 
 		if (parameters) {
-			// Convert parameters to JSON string
-			char *params_str = r_json_to_string (parameters);
-			if (params_str) {
-				tool->parameters = params_str; // r_json_to_string returns allocated string
-			} else {
-				tool->parameters = strdup ("{}");
-			}
+			tool->parameters = r_json_to_string (parameters);
+		} else if (frontend) {
+			tool->parameters = strdup ("{\"type\":\"object\",\"properties\":{}}");
 		}
 
 		r_list_append (tools, tool);
 	}
 
 	r_json_free (json);
+	return tools;
+invalid:
+	r_json_free (json);
+	r_list_free (tools);
+	return NULL;
+}
+
+R_API RList *r2ai_tools_parse(const char *tools_json) {
+	char *copy = r_str_new (tools_json);
+	RList *tools = copy? parse_tools (copy, false): NULL;
+	free (copy);
+	return tools;
+}
+
+R_IPI RList *r2ai_frontend_tools_parse(const char *value) {
+	char *json;
+	if (r_str_startswith (value, "base64:")) {
+		json = r2ai_base64_decode_text (value + strlen ("base64:"));
+		if (R_STR_ISEMPTY (json)) {
+			R_LOG_ERROR ("Expected a base64-encoded JSON array in r2ai.async.tools");
+			free (json);
+			return NULL;
+		}
+	} else {
+		json = strdup (value);
+	}
+	RList *tools = json? parse_tools (json, true): NULL;
+	free (json);
 	return tools;
 }
 
@@ -165,15 +239,7 @@ R_API char *r2ai_tools_to_openai_json(const RList *tools) {
 
 	RListIter *iter;
 	R2AI_Tool *tool;
-	int a = 0;
 	r_list_foreach (tools, iter, tool) {
-		if (a > 0) {
-#if R2_VERSION_NUMBER < 60005
-			// XXX this is a bug
-//			pj_raw (pj, ",");
-#endif
-		}
-		a++;
 		if (!tool->name) {
 			continue;
 		}
@@ -187,12 +253,12 @@ R_API char *r2ai_tools_to_openai_json(const RList *tools) {
 		if (tool->parameters) {
 			pj_k (pj, "parameters");
 			pj_raw (pj, tool->parameters);
+#if R2_VERSION_NUMBER < 60005
+			pj->is_key = false;
+#endif
 		}
 		pj_end (pj); // End function object
 		pj_end (pj); // End tool object
-#if R2_VERSION_NUMBER < 60005
-		break;
-#endif
 	}
 
 	pj_end (pj);
@@ -230,6 +296,9 @@ R_API char *r2ai_tools_to_anthropic_json(const RList *tools) {
 		if (tool->parameters) {
 			pj_k (pj, "input_schema");
 			pj_raw (pj, tool->parameters);
+#if R2_VERSION_NUMBER < 60005
+			pj->is_key = false;
+#endif
 		}
 		pj_end (pj); // End tool object
 	}

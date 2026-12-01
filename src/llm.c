@@ -75,17 +75,13 @@ static bool use_rawtools(RCore *core, const R2AIProvider *provider, const R2AIAr
 
 static void trace_request(const R2AIProvider *provider, const R2AIArgs *args, bool raw_tools) {
 	RStrBuf *names = r_strbuf_new ("");
-	if (raw_tools) {
-		r_strbuf_append (names, "r2cmd");
-	} else {
-		RListIter *iter;
-		R2AI_Tool *tool;
-		r_list_foreach (args->tools, iter, tool) {
-			if (r_strbuf_length (names)) {
-				r_strbuf_append (names, ", ");
-			}
-			r_strbuf_append (names, r_str_get (tool->name));
+	RListIter *tool_iter;
+	R2AI_Tool *tool;
+	r_list_foreach (args->tools, tool_iter, tool) {
+		if (r_strbuf_length (names)) {
+			r_strbuf_append (names, ", ");
 		}
+		r_strbuf_append (names, r_str_get (tool->name));
 	}
 	int results = 0;
 	RListIter *iter = args->messages? args->messages->tail: NULL;

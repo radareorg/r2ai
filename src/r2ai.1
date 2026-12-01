@@ -146,7 +146,7 @@ Render LLM responses with the radare2 markdown colorizer (default: true).
 Auto-start the setup wizard on the first interactive chat session.
 .TP
 .B r2ai.auto.max_runs
-Maximum loops in auto mode (\fBr2ai -a\fR).
+Maximum model requests per auto-mode or async frontend tool loop.
 .TP
 .B r2ai.auto.query
 Use auto mode for bare r2ai queries (default false).
@@ -156,6 +156,9 @@ Collect initial session context for each auto query. The default i reads binary 
 .TP
 .B r2ai.auto.trace
 Log tool negotiation and approval. The trace omits message contents, tool arguments, and credentials (default false).
+.TP
+.B r2ai.async.tools
+OpenAI function definitions for frontend tools used by new async tasks. Supply a JSON array or prefix the base64-encoded array with \fBbase64:\fR. Poll \fBr2ai -sj\fR for tasks in the \fBwait-frontend\fR state and answer with \fBr2ai -sr\fR \fIid sequence\fR [\fIbase64-output\fR].
 .TP
 .B r2ai.auto.verbose
 Show tool output in auto mode.

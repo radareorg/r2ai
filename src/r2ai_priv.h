@@ -23,6 +23,7 @@ typedef enum {
 	R2AI_TASK_RUNNING,
 	R2AI_TASK_WAIT_APPROVE,
 	R2AI_TASK_WAIT_INPUT,
+	R2AI_TASK_WAIT_FRONTEND,
 	R2AI_TASK_RUN_TOOL,
 	R2AI_TASK_COMPLETE,
 	R2AI_TASK_ERROR,
@@ -44,7 +45,8 @@ typedef struct r2ai_task_t {
 	char *model;
 	char *provider;
 	RList *messages; /* R2AI_Message * - owned conversation */
-	RList *tools; /* R2AI_Tool * - snapshot taken on the main thread, items not owned */
+	RList *tools; /* R2AI_Tool * - borrows built-ins and frontend_tools */
+	RList *frontend_tools; /* R2AI_Tool * - snapshot owned by this task */
 	int max_runs;
 	RStrBuf *output; /* flushed by -si */
 	char *error;
@@ -80,6 +82,9 @@ R_IPI int r2ai_async_query(RCorePluginSession *cps,
 R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 	const char *title, const char *query, const char *sysp);
 R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input);
+R_IPI RList *r2ai_frontend_tools_parse(const char *value);
+R_IPI const R2AI_Tool *r2ai_tool_find(const RList *tools, const char *name);
+R_IPI char *r2ai_base64_decode_text(const char *encoded);
 R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const char *query);
 R_IPI R2AI_ToolResult r2ai_execute_approved_tool(RCorePluginSession *cps, const char *tool_name, const char *args, bool quiet);
 

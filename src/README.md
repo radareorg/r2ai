@@ -107,11 +107,12 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.markdown    | Render LLM responses with the radare2 markdown colorizer (default: true) |
 | r2ai.wizard      | Auto-start the setup wizard on the first interactive chat session |
 | r2ai.history     | Keep direct queries (`r2ai [query]`, `r2ai -d`, `r2ai -i`) in the conversation context instead of sending each one alone. Inspect it with `r2ai -L`, reset it with `r2ai -R` (default: false) |
-| r2ai.auto.max_runs | Maximum loops when using auto mode `r2ai -a` |
+| r2ai.auto.max_runs | Maximum model requests per auto-mode or async frontend tool loop. |
 | r2ai.auto.query | Enable auto mode for bare `r2ai <question>` commands. Defaults to `false`. |
 | r2ai.auto.init_commands | Collect session context when auto mode starts. The default `i` reads binary metadata. Custom commands use the configured approval policy. Use an empty value to skip initialization. |
 | r2ai.auto.trace | Log request mode, tool names, call and result counts, and approval outcomes. The trace omits prompts, command arguments, output, and credentials. Defaults to `false`. |
 | r2ai.async | Run LLM requests in the background. Use `r2ai -sj` to poll tasks or `r2ai -sa` to wait for them. |
+| r2ai.async.tools | Frontend tool definitions as an OpenAI tools array. Defaults to empty. |
 | r2ai.auto.verbose | Only for auto mode `r2ai -a`. Will show the output of the tool which ran locally |
 | r2ai.auto.yolo | Set this to true if you don't want r2ai to ask you for approval before running commands sent by the LLM. This is **dangerous**. Recommendation: **leave this to false** unless you fully trust your LLM not to create havoc! |
 | r2ai.quiet | Show only the final reply from synchronous `r2ai -a` runs when `r2ai.auto.yolo=true`. Defaults to `false`. |
@@ -127,6 +128,34 @@ With async and YOLO enabled, pending tools run when radare2 processes its comman
 Gemini and Vertex Gemini use native function calls in auto mode and fall back to `gemini-3.5-flash-lite` if no model is selected. Set `r2ai.auto.raw=true` to use text-based tool calls.
 
 Use `r2ai-sq` or `r2ai -sq` to display only the captured output of async tasks. Use `r2ai-sqq` or `r2ai -sqq` to see only the final replies from completed tasks. Text views render Markdown when `r2ai.markdown=true`. The JSON view (`r2ai -sj`) returns the original text.
+
+### Frontend tools
+
+Set `r2ai.async=true` and register the tools your frontend provides with `r2ai -e async.tools=<value>`. Use an OpenAI tools array such as the one below. For r2pipe and other radare2 command transports, use `base64:<encoded JSON>` to preserve quotes and command punctuation. For payloads that exceed the command transport's length limit, a frontend with access to the same filesystem can write the command to an r2 script and run `. <script>`.
+
+```json
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "lookup_note",
+      "description": "Look up a note by its title",
+      "parameters": {
+        "type": "object",
+        "properties": {"title": {"type": "string"}},
+        "required": ["title"]
+      }
+    }
+  }
+]
+```
+
+The setting replaces the frontend tool list for new tasks. Use `[]` or an empty value to clear it. Names must be unique and may use up to 64 ASCII letters, digits, underscores, and hyphens. The names `r2cmd` and `execute_js` are reserved. A bare async query uses the frontend tools. Async auto mode (`r2ai -a` or `r2ai.auto.query=true`) adds the built-in tools alongside them. Synchronous requests ignore this setting.
+
+1. Submit a query and record its task ID.
+2. Poll `r2ai -sj`. When the task's `state` is `wait-frontend`, read `pending_tool`, parse the JSON-encoded string in `pending_tool_args`, and record `pending_tool_sequence`. The entry also includes the provider's `pending_tool_call_id`.
+3. Run the tool in your frontend and send its result with `r2ai -sr <id> <sequence> <base64-output>`. Encode the UTF-8 result text using standard base64. Omit the output argument for an empty result. To report a tool failure, send its error text as the result.
+4. Resume polling. r2ai passes the result back to the model and handles any subsequent calls in order. A result for a stale or already answered sequence is rejected. `r2ai -sa` returns when the task is waiting for the frontend, even with YOLO enabled.
 
 ## Example
 

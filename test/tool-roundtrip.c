@@ -8,12 +8,15 @@ typedef enum {
 	ANTHROPIC_CHAT,
 	GEMINI_CHAT,
 	GEMINI_RAW,
+	FRONTEND_CHAT,
+	FRONTEND_RAW,
 } Fixture;
 
 static Fixture fixture;
 static int requests;
 static bool decline_first;
 static const char *expected_context;
+static const char *frontend_output = "{\"answer\":\"a; @ | `b` # café\"}\nnext line";
 
 char *r_file_home(const char *path) {
 	return NULL;
@@ -35,6 +38,11 @@ static const char *tool_reply(void) {
 		return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
 			"{\"id\":\"first\",\"function\":{\"name\":\"r2cmd\",\"arguments\":\"{\\\"command\\\":\\\"?e fixture_a\\\"}\"}},"
 			"{\"id\":\"second\",\"function\":{\"name\":\"r2cmd\",\"arguments\":\"{\\\"command\\\":\\\"?e fixture_b\\\"}\"}}]}}]}";
+	case FRONTEND_CHAT:
+		return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
+			"{\"id\":\"lookup_a\",\"function\":{\"name\":\"lookup_note\",\"arguments\":\"{\\\"title\\\":\\\"a\\\"}\"}},"
+			"{\"id\":\"local\",\"function\":{\"name\":\"r2cmd\",\"arguments\":\"{\\\"command\\\":\\\"?e fixture_builtin\\\"}\"}},"
+			"{\"id\":\"lookup_b\",\"function\":{\"name\":\"lookup_note\",\"arguments\":\"{\\\"title\\\":\\\"b\\\"}\"}}]}}]}";
 	case OLLAMA_CHAT:
 		return "{\"message\":{\"role\":\"assistant\",\"tool_calls\":["
 			"{\"function\":{\"name\":\"r2cmd\",\"arguments\":{\"command\":\"?e fixture_a\"}}},"
@@ -45,6 +53,8 @@ static const char *tool_reply(void) {
 			"{\"type\":\"tool_use\",\"id\":\"second\",\"name\":\"r2cmd\",\"input\":{\"command\":\"?e fixture_b\"}}]}";
 	case GEMINI_RAW:
 		return "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"TOOL: r2cmd {\\\"command\\\":\\\"?e fixture_a\\\"}\"}]}}]}";
+	case FRONTEND_RAW:
+		return "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"TOOL: lookup_note {\\\"title\\\":\\\"a\\\"}\"}]}}]}";
 	default:
 		return NULL;
 	}
@@ -60,6 +70,7 @@ static const char *final_reply(void) {
 		return "{\"candidates\":[{\"content\":{\"parts\":["
 			"{\"text\":\"fixture reasoning\",\"thought\":true},{\"text\":\"fixture \"},{\"text\":\"answer\"}]}}]}";
 	case GEMINI_RAW:
+	case FRONTEND_RAW:
 		return "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"fixture answer\"}]}}]}";
 	default:
 		return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}]}";
@@ -104,6 +115,24 @@ static void check_gemini_results(const RJson *messages, bool vertex) {
 
 static void check_results(const RJson *messages) {
 	const RJson *last = r_json_item (messages, messages->children.count - 1);
+	if (fixture == FRONTEND_CHAT) {
+		const RJson *first = r_json_item (messages, messages->children.count - 3);
+		const RJson *builtin = r_json_item (messages, messages->children.count - 2);
+		check_string (first, "role", "tool");
+		check_string (first, "tool_call_id", "lookup_a");
+		check_string (first, "content", frontend_output);
+		check_string (builtin, "tool_call_id", "local");
+		assert (strstr (r_str_get (r_json_get_str (builtin, "content")), "fixture_builtin"));
+		check_string (last, "role", "tool");
+		check_string (last, "tool_call_id", "lookup_b");
+		check_string (last, "content", "");
+		return;
+	}
+	if (fixture == FRONTEND_RAW) {
+		check_string (last, "role", "user");
+		check_string (r_json_item (r_json_get (last, "parts"), 0), "text", frontend_output);
+		return;
+	}
 	if (fixture == GEMINI_RAW) {
 		check_string (last, "role", "user");
 		const RJson *part = r_json_item (r_json_get (last, "parts"), 0);
@@ -141,7 +170,7 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	char *copy = strdup (data);
 	RJson *request = r_json_parse (copy);
 	assert (request);
-	const bool gemini = fixture == GEMINI_CHAT || fixture == GEMINI_RAW;
+	const bool gemini = fixture == GEMINI_CHAT || fixture == GEMINI_RAW || fixture == FRONTEND_RAW;
 	const bool vertex = !strcmp (name, "vertex_gemini");
 	const RJson *messages = r_json_get (request, gemini? "contents": "messages");
 	assert (messages && messages->children.count);
@@ -157,11 +186,18 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 			check_string (system, "role", "system");
 			prompt = r_json_get_str (system, "content");
 		}
-		assert (prompt && strstr (prompt, "Use r2cmd first for direct radare2 commands"));
-		assert (strstr (prompt, "explain the commands they can run without calling tools"));
+		assert (prompt);
+		if (fixture == FRONTEND_RAW) {
+			assert (strstr (prompt, "Tool lookup_note: Look up a note; preserve its text"));
+			assert (strstr (prompt, "\"title\":{\"type\":\"string\"}"));
+			assert (!strstr (prompt, "TOOL: r2cmd"));
+		} else {
+			assert (strstr (prompt, "Use r2cmd first for direct radare2 commands"));
+			assert (strstr (prompt, "explain the commands they can run without calling tools"));
+		}
 	}
 	const RJson *tools = r_json_get (request, "tools");
-	if (fixture == PLAIN_QUERY || fixture == GEMINI_RAW) {
+	if (fixture == PLAIN_QUERY || fixture == GEMINI_RAW || fixture == FRONTEND_RAW) {
 		assert (!tools);
 	} else {
 		const RJson *tool = tools? r_json_item (tools, 0): NULL;
@@ -180,6 +216,15 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 		}
 		check_string (tool, "name", "r2cmd");
 		assert (strstr (r_str_get (r_json_get_str (tool, "description")), "First choice for direct inspection"));
+		if (fixture == FRONTEND_CHAT) {
+			assert (tools->children.count == 3);
+			const RJson *frontend = r_json_get (r_json_item (tools, 2), "function");
+			check_string (frontend, "name", "lookup_note");
+			check_string (frontend, "description", "Look up a note; preserve its text");
+			const RJson *parameters = r_json_get (frontend, "parameters");
+			const RJson *properties = r_json_get (parameters, "properties");
+			check_string (r_json_get (properties, "title"), "type", "string");
+		}
 	}
 	if (expected_context && !requests) {
 		const RJson *user = r_json_item (messages, messages->children.count - 1);
@@ -207,6 +252,115 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 			vertex? "": "\"id\":\"provider_first\",");
 	}
 	return strdup (send_call? tool_reply (): final_reply ());
+}
+
+static int queue_frontend_task(RCorePluginSession *cps, const char *query) {
+	RCons *cons = cps->core->cons;
+	r_cons_reset (cons);
+	cmd_r2ai (cps, query);
+	int id = 0;
+	const char *output = r_cons_get_buffer (cons, NULL);
+	assert (output && sscanf (output, "[async] task %d queued", &id) == 1);
+	cmd_r2ai (cps, "-sa");
+	return id;
+}
+
+static void check_frontend_wait(RCorePluginSession *cps, int id, int sequence, const char *args, const char *call_id) {
+	RCons *cons = cps->core->cons;
+	r_cons_reset (cons);
+	cmd_r2ai (cps, "-sj");
+	char *output = strdup (r_cons_get_buffer (cons, NULL));
+	RJson *status = r_json_parse (output);
+	assert (status);
+	const RJson *tasks = r_json_get (status, "tasks");
+	assert (tasks && tasks->children.last);
+	const RJson *task = tasks->children.last;
+	assert (r_json_get_num (task, "id") == id);
+	check_string (task, "state", "wait-frontend");
+	check_string (task, "pending_tool", "lookup_note");
+	check_string (task, "pending_tool_args", args);
+	assert (r_json_get_num (task, "pending_tool_sequence") == sequence);
+	if (call_id) {
+		check_string (task, "pending_tool_call_id", call_id);
+	}
+	r_json_free (status);
+	free (output);
+}
+
+static void frontend_result(RCorePluginSession *cps, int id, int sequence, const char *encoded) {
+	char *cmd = r_str_newf ("-sr %d %d %s", id, sequence, encoded);
+	cmd_r2ai (cps, cmd);
+	free (cmd);
+}
+
+static void check_frontend_tools(RCorePluginSession *cps) {
+	RConfig *cfg = cps->core->config;
+	const char *key = "r2ai.async.tools";
+	const char *definitions = "[{\"type\":\"function\",\"function\":{\"name\":\"lookup_note\","
+		"\"description\":\"Look up a note; preserve its text\","
+		"\"parameters\":{\"type\":\"object\",\"properties\":{\"title\":{\"type\":\"string\"}}}}}]";
+	assert (r_config_set (cfg, key, definitions));
+	r_config_set (cfg, key, "[{\"type\":\"function\",\"function\":{\"name\":\"r2cmd\"}}]");
+	assert (!strcmp (r_config_get (cfg, key), definitions));
+
+	requests = 0;
+	fixture = PLAIN_QUERY;
+	r_config_set_b (cfg, "r2ai.auto.query", false);
+	r_config_set (cfg, "r2ai.api", "ollama");
+	r_config_set (cfg, "r2ai.baseurl", "http://fixture.invalid/v1");
+	cmd_r2ai (cps, "fixture query");
+	assert (requests == 1);
+
+	requests = 0;
+	fixture = FRONTEND_CHAT;
+	r_config_set_b (cfg, "r2ai.async", true);
+	r_config_set_b (cfg, "r2ai.auto.raw", false);
+	int id = queue_frontend_task (cps, "-a fixture query");
+	check_frontend_wait (cps, id, 1, "{\"title\":\"a\"}", "lookup_a");
+	assert (requests == 1);
+	char *approve = r_str_newf ("-sy %d", id);
+	cmd_r2ai (cps, approve);
+	free (approve);
+	frontend_result (cps, id, 1, "AA=="); // embedded NUL
+	check_frontend_wait (cps, id, 1, "{\"title\":\"a\"}", "lookup_a");
+
+	// Clearing the catalog affects future tasks while this task owns its snapshot.
+	assert (r_config_set (cfg, key, "[]"));
+	char *encoded = r_base64_encode_dyn ((const ut8 *)frontend_output, -1);
+	frontend_result (cps, id, 1, encoded);
+	cmd_r2ai (cps, "-sa");
+	check_frontend_wait (cps, id, 3, "{\"title\":\"b\"}", "lookup_b");
+	frontend_result (cps, id, 1, encoded);
+	check_frontend_wait (cps, id, 3, "{\"title\":\"b\"}", "lookup_b");
+	frontend_result (cps, id, 3, "");
+	cmd_r2ai (cps, "-sa");
+	assert (requests == 2);
+
+	requests = 0;
+	fixture = FRONTEND_RAW;
+	r_config_set (cfg, "r2ai.api", "gemini");
+	r_config_set (cfg, "r2ai.baseurl", "");
+	r_config_set_b (cfg, "r2ai.auto.raw", true);
+	char *catalog = r_base64_encode_dyn ((const ut8 *)definitions, -1);
+	char *register_cmd = r_str_newf ("-e async.tools=base64:%s", catalog);
+	cmd_r2ai (cps, register_cmd);
+	free (catalog);
+	free (register_cmd);
+	id = queue_frontend_task (cps, "fixture query");
+	check_frontend_wait (cps, id, 1, "{\"title\":\"a\"}", NULL);
+	frontend_result (cps, id, 1, encoded);
+	free (encoded);
+	cmd_r2ai (cps, "-sa");
+	assert (requests == 2);
+
+	requests = 0;
+	id = queue_frontend_task (cps, "fixture query");
+	check_frontend_wait (cps, id, 1, "{\"title\":\"a\"}", NULL);
+	char *kill = r_str_newf ("-sk %d", id);
+	cmd_r2ai (cps, kill);
+	free (kill);
+	cmd_r2ai (cps, "-sa");
+	assert (requests == 1);
 }
 
 int main(int argc, char **argv) {
@@ -321,6 +475,7 @@ int main(int argc, char **argv) {
 	assert (error && strstr (error, "function call"));
 	free (error);
 
+	check_frontend_tools (&cps);
 	r2ai_fini (&cps);
 	r_core_free (core);
 	puts ("Tool round-trip fixtures passed");
