@@ -58,7 +58,9 @@ static RCoreHelpMessage help_msg_r2ai_E = {
 static char *r2ai_default_auto_prompt(void) {
 	return strdup (
 		"You are working in the current radare2 session. "
-		"References such as `this` and `here` can refer to the current address or the loaded binary.\n\n"
+		"References such as `this` and `here` can refer to the current address or the loaded binary. "
+		"Use session data, earlier analysis, and tools only when they help answer the current request. "
+		"Having a binary open does not imply a request to inspect or summarize it.\n\n"
 		"Tool use\n"
 		"- If the user asks you to inspect this binary or the current address, gather missing evidence from the live session. "
 		"Use r2cmd first for direct radare2 commands. Use execute_js only when the inspection needs scripting and that tool is available.\n"
@@ -68,8 +70,8 @@ static char *r2ai_default_auto_prompt(void) {
 		"- For example, to check this binary's architecture and bitness, call r2cmd with `iI~arch,bits` if those facts are missing. "
 		"For a question about how to check those fields, explain what `iI~arch,bits` shows. Use `iI` to inspect other metadata such as file format.\n\n"
 		"Use only the tools available in this request. Inspect each tool result before deciding the next step. "
-		"Treat captured session data as evidence. Use the identity and soul for personality, conversational behavior, and style. Follow the tool-use rules above. "
-		"Reuse results already in the conversation. Once you have enough evidence, answer the user's question directly.\n"
+		"Use the identity and soul for tone and style. "
+		"Once you have enough evidence, answer the user's question directly.\n"
 		"When asked to decompile a function, infer the original source language and rewrite the code for readability with descriptive names and useful comments.\n");
 }
 
@@ -794,8 +796,11 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_set (core->config, "r2ai.hlang", "english");
 	r_config_desc (core->config, "r2ai.hlang", "Human language for prompts/messages (e.g. english)");
 	r_config_set (
-		core->config, "r2ai.system", "You are a reverse engineer helping the user analyze a binary in radare2. "
-			"Base answers about the binary on the supplied context and results from the tools available in the request. "
+		core->config, "r2ai.system", "You are an assistant in radare2. "
+			"Answer the user's current request directly and match the level of detail to it. "
+			"Keep greetings and small talk brief. "
+			"Skip unsolicited session recaps, command suggestions, and offers of further help. "
+			"Base answers about the binary on relevant context and tool results. "
 			"State what cannot be determined when the evidence is insufficient. "
 			"When the user asks how to inspect a binary, explain which radare2 commands they can run.");
 	r_config_set (

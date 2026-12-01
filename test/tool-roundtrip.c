@@ -258,7 +258,7 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 		*code = 200;
 		return strdup (reply);
 	}
-	if (!requests && fixture != PLAIN_QUERY) {
+	if (!requests) {
 		const char *prompt;
 		if (gemini) {
 			const RJson *system = r_json_get (request, "systemInstruction");
@@ -271,11 +271,14 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 			prompt = r_json_get_str (system, "content");
 		}
 		assert (prompt);
+		assert (strstr (prompt, "Keep greetings and small talk brief"));
+		assert (strstr (prompt, "Skip unsolicited session recaps, command suggestions"));
 		if (fixture == FRONTEND_RAW) {
 			assert (strstr (prompt, "Tool lookup_note: Look up a note; preserve its text"));
 			assert (strstr (prompt, "\"title\":{\"type\":\"string\"}"));
 			assert (!strstr (prompt, "TOOL: r2cmd"));
-		} else {
+		} else if (fixture != PLAIN_QUERY) {
+			assert (strstr (prompt, "Use session data, earlier analysis, and tools only when they help answer the current request"));
 			assert (strstr (prompt, "Use r2cmd first for direct radare2 commands"));
 			assert (strstr (prompt, "explain the commands they can run without calling tools"));
 		}
