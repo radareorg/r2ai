@@ -27,6 +27,7 @@ static void show_help() {
 		"  -i <script>  Load and interpret script file before executing commands\n"
 		"  -e <var=value> Set configuration variable (same as r2ai.var)\n"
 		"  -E           Edit the r2ai rc file\n"
+		"  -E?          Show help for editing and resetting r2ai files\n"
 		"  -K           Edit the API keys file\n"
 		"  -w           Launch interactive setup wizard\n");
 }
@@ -209,13 +210,17 @@ int main(int argc, const char **argv) {
 			}
 			break;
 		case 'E':
-			{
+			if (*opt.place) {
+				char *command = r_str_newf ("-E%s", opt.place);
+				cmd_r2ai (&cps, command);
+				free (command);
+				r_cons_flush (core->cons);
+			} else {
 				char *rc_path = r_file_home (".config/r2ai/rc");
 				r2ai_cons_editor (core->cons, rc_path, NULL);
 				free (rc_path);
-				goto beach;
 			}
-			break;
+			goto beach;
 		case 'K':
 			{
 				r2ai_apikeys_edit (&cps);

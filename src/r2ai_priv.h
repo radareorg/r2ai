@@ -124,11 +124,12 @@ R_IPI R2AI_ChatResponse *r2ai_vertex_gemini(RCorePluginSession *cps, R2AIArgs ar
 R_IPI R2AI_ChatResponse *r2ai_vertex_anthropic(RCorePluginSession *cps, R2AIArgs args);
 
 /* claw.c - SOUL.md / IDENTITY.md personality files */
-#define R2AI_CLAW_HINT "use 'r2ai -ide' to edit or 'r2ai -id-' to delete"
+#define R2AI_CLAW_HINT "use 'r2ai -E?' for file editing and reset commands"
 R_API bool r2ai_claw_exists(void);
 R_API char *r2ai_claw_system_prompt(const char *base);
 R_API void r2ai_claw_create(RCorePluginSession *cps, const char *user_extra);
 R_API void r2ai_claw_show(RCorePluginSession *cps);
+R_IPI void r2ai_claw_update_file(RCorePluginSession *cps, char selector, bool reset);
 R_API void r2ai_claw_edit(RCorePluginSession *cps);
 R_API void r2ai_claw_delete(RCorePluginSession *cps);
 

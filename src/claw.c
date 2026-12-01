@@ -135,33 +135,50 @@ R_API void r2ai_claw_create(RCorePluginSession *cps, const char *user_extra) {
 	r_cons_printf (cps->core->cons, "\n%s.\n", R2AI_CLAW_HINT);
 }
 
-R_API void r2ai_claw_edit(RCorePluginSession *cps) {
-	if (!r2ai_claw_exists ()) {
-		R_LOG_ERROR ("No personality files, run 'r2ai -id' to generate them first");
-		return;
-	}
+static bool claw_update_files(RCorePluginSession *cps, char selector, bool reset) {
+	RCons *cons = cps->core->cons;
+	bool found = false;
 	int i;
 	for (i = 0; i < CLAW_NFILES; i++) {
-		char *path = r_file_home (CLAW_FILES[i].rel);
+		const ClawFile *file = &CLAW_FILES[i];
+		if (selector && file->tag[0] != selector) {
+			continue;
+		}
+		char *path = r_file_home (file->rel);
 		if (path && r_file_exists (path)) {
-			r2ai_cons_editor (cps->core->cons, path, NULL);
+			found = true;
+			if (!reset) {
+				free (r2ai_cons_editor (cons, path, NULL));
+			} else if (r_file_rm (path)) {
+				r_cons_printf (cons, "Deleted %s\n", path);
+			} else {
+				R_LOG_ERROR ("Cannot delete %s", path);
+			}
 		}
 		free (path);
+	}
+	return found;
+}
+
+R_IPI void r2ai_claw_update_file(RCorePluginSession *cps, char selector, bool reset) {
+	if (!claw_update_files (cps, selector, reset)) {
+		const char *name = selector == 'i'? "IDENTITY.md": "SOUL.md";
+		if (reset) {
+			r_cons_printf (cps->core->cons, "No %s file to reset.\n", name);
+		} else {
+			R_LOG_ERROR ("No %s file to edit", name);
+		}
+	}
+}
+
+R_API void r2ai_claw_edit(RCorePluginSession *cps) {
+	if (!claw_update_files (cps, 0, false)) {
+		R_LOG_ERROR ("No personality files, run 'r2ai -id' to generate them first");
 	}
 }
 
 R_API void r2ai_claw_delete(RCorePluginSession *cps) {
-	RCore *core = cps->core;
-	if (!r2ai_claw_exists ()) {
-		r_cons_printf (core->cons, "No personality files to delete.\n");
-		return;
-	}
-	int i;
-	for (i = 0; i < CLAW_NFILES; i++) {
-		char *path = r_file_home (CLAW_FILES[i].rel);
-		if (path && r_file_exists (path) && r_file_rm (path)) {
-			r_cons_printf (core->cons, "Deleted %s\n", path);
-		}
-		free (path);
+	if (!claw_update_files (cps, 0, true)) {
+		r_cons_println (cps->core->cons, "No personality files to delete.");
 	}
 }

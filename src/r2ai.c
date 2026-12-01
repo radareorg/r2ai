@@ -4,6 +4,7 @@
 
 #include "r2ai.h"
 #include "r2ai_priv.h"
+#include <ctype.h>
 
 // clang-format off
 static RCoreHelpMessage help_msg_r2ai = {
@@ -17,6 +18,7 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -b [url]", "set/show base URL for provider API",
 	"r2ai", " -e (k(=v))", "Same as '-e r2ai.'",
 	"r2ai", " -E", "Edit the r2ai rc file",
+	"r2ai", " -E?", "Show help for editing and resetting r2ai files",
 	"r2ai", " -K", "Edit the API keys file",
 	"r2ai", " -h", "Show this help message",
 	"r2ai", " -i [file] [query]", "read file and ask the llm with the given query",
@@ -37,6 +39,18 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -R", "reset the chat conversation context",
 	"r2ai", " -Rq ([text])", "refresh and query embeddings (see r2ai.data)",
 	"r2ai", " [query]", "query the selected model+provider with the given query",
+	NULL
+};
+
+static RCoreHelpMessage help_msg_r2ai_E = {
+	"Usage:", "r2ai", " -E[?IS][-]",
+	"r2ai", " -E?", "Show this help message",
+	"r2ai", " -E", "Edit the r2ai rc file",
+	"r2ai", " -E-", "Reset the r2ai rc file",
+	"r2ai", " -EI", "Edit IDENTITY.md (also -Ei)",
+	"r2ai", " -EI-", "Reset IDENTITY.md (also -Ei-)",
+	"r2ai", " -ES", "Edit SOUL.md (also -Es)",
+	"r2ai", " -ES-", "Reset SOUL.md (also -Es-)",
 	NULL
 };
 // clang-format on
@@ -447,6 +461,36 @@ static bool load_r2airc(RCorePluginSession *cps) {
 	return true;
 }
 
+static void cmd_r2ai_edit(RCorePluginSession *cps, const char *suffix) {
+	RCore *core = cps->core;
+	const bool reset_rc = *suffix == '-' && !*r_str_trim_head_ro (suffix + 1);
+	if (reset_rc || !*suffix || IS_WHITESPACE (*suffix)) {
+		char *path = r_file_home (".config/r2ai/rc");
+		if (!reset_rc) {
+			free (r2ai_cons_editor (core->cons, path, NULL));
+			load_r2airc (cps);
+		} else if (!path || !r_file_exists (path)) {
+			r_cons_println (core->cons, "No r2ai rc file to reset.");
+		} else if (r_file_rm (path)) {
+			r_cons_printf (core->cons, "Deleted %s\n", path);
+		} else {
+			R_LOG_ERROR ("Cannot delete %s", path);
+		}
+		free (path);
+		return;
+	}
+	char selector = tolower ((unsigned char)*suffix);
+	if (selector == 'i' || selector == 's') {
+		const bool reset = suffix[1] == '-';
+		const char *tail = r_str_trim_head_ro (suffix + (reset? 2: 1));
+		if (!*tail) {
+			r2ai_claw_update_file (cps, selector, reset);
+			return;
+		}
+	}
+	r2ai_cmd_help (core, help_msg_r2ai_E);
+}
+
 static bool cmd_r2ai_id(RCorePluginSession *cps, const char *input) {
 	if (r_str_startswith (input, "-id-")) {
 		r2ai_claw_delete (cps);
@@ -470,10 +514,7 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	} else if (r_str_startswith (input, "-K")) {
 		r2ai_apikeys_edit (cps);
 	} else if (r_str_startswith (input, "-E")) {
-		char *rc_path = r_file_home (".config/r2ai/rc");
-		r2ai_cons_editor (core->cons, rc_path, NULL);
-		free (rc_path);
-		load_r2airc (cps);
+		cmd_r2ai_edit (cps, input + 2);
 	} else if (r_str_startswith (input, "-e")) {
 		const char *arg = r_str_trim_head_ro (input + 2);
 		if (r_str_startswith (arg, "r2ai")) {
