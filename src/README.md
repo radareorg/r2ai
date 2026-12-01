@@ -124,7 +124,7 @@ For native Ollama chat, set the API root to a URL ending in `/api`, such as `htt
 
 Use `r2ai -a <question>` to let the model inspect the live radare2 session. Set `r2ai.auto.query=true` to give bare questions the same access, including setups that previously used `r2ai.async=true` and `r2ai.auto.yolo=true` for this. `r2ai.async` controls background execution. `r2ai.auto.yolo` controls approval.
 
-With async and YOLO enabled, pending tools run when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Use `r2ai -sa` to run through every pending step in one command. With YOLO disabled, `r2ai -sa` returns when the remaining tasks need approval. Use `r2ai -si` to review those calls.
+With async and YOLO enabled, pending tools run when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Automatic approval requires YOLO both when the task was queued and when its tools are serviced. Use `r2ai -sa` to run through pending steps in one command. It returns when remaining tasks need approval. Use `r2ai -si` to review those calls.
 
 Gemini and Vertex Gemini use native function calls in auto mode and fall back to `gemini-3.5-flash-lite` if no model is selected. Set `r2ai.auto.raw=true` to use text-based tool calls.
 

@@ -42,6 +42,11 @@ static bool task_needs_force_kill_locked(const R2AITask *t) {
 	return !is_done (t->state) && t->state != R2AI_TASK_WAIT_FRONTEND;
 }
 
+static int task_age(const R2AITask *t) {
+	time_t end = t->finished? t->finished: time (NULL);
+	return (int)R_MAX (0, end - t->created);
+}
+
 static R2AITaskQueue *queue(RCorePluginSession *cps) {
 	return ((R2AI_State *)cps->data)->async;
 }
@@ -196,6 +201,60 @@ static bool valid_tool_calls(const RList *calls) {
 	return true;
 }
 
+/* Some models return a tool envelope as text even with native tools enabled. */
+static void parse_frontend_tool_call(R2AITask *t, R2AI_Message *message) {
+	if (t->kind != R2AI_TASK_QUERY || r_list_empty (t->frontend_tools)
+			|| !r_list_empty (message->tool_calls) || !message->content) {
+		return;
+	}
+	const char *opening = "<tool_call>";
+	const char *closing = "</tool_call>";
+	char *tag = strstr (message->content, opening);
+	if (!tag) {
+		return;
+	}
+	char *line = tag;
+	while (line > message->content && (line[-1] == ' ' || line[-1] == '\t')) {
+		line--;
+	}
+	if (line > message->content && line[-1] != '\n') {
+		return;
+	}
+	const char *start = tag + strlen (opening);
+	const char *end = strstr (start, closing);
+	if (!end || end - start > 4096 || *r_str_trim_head_ro (end + strlen (closing))) {
+		return;
+	}
+
+	char *payload = r_str_ndup (start, end - start);
+	RJson *envelope = r_json_parse (payload);
+	if (!envelope || envelope->type != R_JSON_OBJECT) {
+		r_json_free (envelope);
+		free (payload);
+		return;
+	}
+	const char *name = r_json_get_str (envelope, "name");
+	const RJson *arguments = r_json_get (envelope, "arguments");
+	if (R_STR_ISNOTEMPTY (name) && strlen (name) <= 64 && arguments && arguments->type == R_JSON_OBJECT) {
+		R2AI_ToolCall *call = R_NEW0 (R2AI_ToolCall);
+		call->name = strdup (name);
+		call->arguments = r_json_to_string (arguments);
+		call->id = r_str_newf ("frontend_%d_%d", t->id, t->steps);
+		if (!message->tool_calls) {
+			message->tool_calls = r_list_newf ((RListFree)r2ai_tool_call_free);
+		}
+		if (message->tool_calls && call->arguments && call->id) {
+			r_list_append (message->tool_calls, call);
+			*line = '\0';
+			r_str_trim (message->content);
+		} else {
+			r2ai_tool_call_free (call);
+		}
+	}
+	r_json_free (envelope);
+	free (payload);
+}
+
 // Publish the tool call and wait for its result or cancellation.
 static bool wait_tool(R2AITask *t, const R2AI_ToolCall *tc) {
 	if (!r2ai_tool_find (t->tools, tc->name)) {
@@ -273,14 +332,21 @@ static RThreadFunctionRet worker_task(RThread *th) {
 			r2ai_chat_response_free (res);
 			return finish (t, R2AI_TASK_ERROR, strdup ("llm call returned no response"));
 		}
-		const R2AI_Message *m = res->message;
+		R2AI_Message *m = res->message;
+		parse_frontend_tool_call (t, m);
 		if (tool_loop && !valid_tool_calls (m->tool_calls)) {
 			r2ai_chat_response_free (res);
 			return finish (t, R2AI_TASK_ERROR, strdup ("llm returned an invalid tool call"));
 		}
 		record_message (t, m);
 		if (!tool_loop || r_list_empty (m->tool_calls)) {
+			const bool answered = !R_STR_ISEMPTY (r_str_trim_head_ro (r_str_get (m->content)));
+			const bool wanted_tool = !r_list_empty (m->tool_calls);
 			r2ai_chat_response_free (res);
+			if (!answered) {
+				const char *error = wanted_tool? "model requested a tool for a query without tools": "model finished without a reply";
+				return finish (t, R2AI_TASK_ERROR, strdup (error));
+			}
 			return finish (t, R2AI_TASK_COMPLETE, NULL);
 		}
 		RListIter *iter;
@@ -478,7 +544,7 @@ static void show_task_list(RCorePluginSession *cps, R2AITaskView mode) {
 			pj_ks (pj, "state", state_name (t->state));
 			pj_ks (pj, "title", t->title? t->title: "");
 			pj_ki (pj, "steps", t->steps);
-			pj_ki (pj, "age", (int) (time (NULL) - t->created));
+			pj_ki (pj, "age", task_age (t));
 			if (t->pending_tool_name) {
 				pj_ks (pj, "pending_tool", t->pending_tool_name);
 			}
@@ -528,7 +594,7 @@ static void show_task_list(RCorePluginSession *cps, R2AITaskView mode) {
 			task_lock (t);
 			bool drop = purge && is_done (t->state);
 			if (show_status) {
-				int age = (int) (time (NULL) - t->created);
+				int age = task_age (t);
 				r_cons_printf (core->cons, "%-4d %-6s %-13s %-4d  %s", t->id, kind_name (t->kind), state_name (t->state), age, r_str_get (t->title));
 				if ((t->state == R2AI_TASK_WAIT_APPROVE || t->state == R2AI_TASK_WAIT_FRONTEND) && t->pending_tool_name) {
 					r_cons_printf (core->cons, " [awaiting tool: %s]", t->pending_tool_name);
@@ -705,6 +771,7 @@ static void interact_once(RCorePluginSession *cps, int id) {
 	char *tool_args = t->pending_tool_args? strdup (t->pending_tool_args): NULL;
 	R2AITaskKind kind = t->kind;
 	bool yolo = t->submit_config == core->config && t->sandboxed == r_sandbox_enable (false)
+		&& r_config_get_b (t->llm_core->config, "r2ai.auto.yolo")
 		&& r_config_get_b (core->config, "r2ai.auto.yolo");
 	task_unlock (t);
 	if (is_done (st)) {
@@ -918,7 +985,7 @@ static void show_task_by_id(RCorePluginSession *cps, int id) {
 	task_lock (t);
 	r_cons_printf (core->cons, "id:     %d\nkind:   %s\nstate:  %s\ntitle:  %s\nmodel:  %s\nprov:   %s\nsteps:  %d\nage:    %ds\n",
 		t->id, kind_name (t->kind), state_name (t->state), t->title, r_str_get (t->model),
-		r_str_get (t->provider), t->steps, (int) (time (NULL) - t->created));
+		r_str_get (t->provider), t->steps, task_age (t));
 	if (t->pending_tool_name) {
 		r_cons_printf (core->cons, "tool:   %s %s\n", t->pending_tool_name, t->pending_tool_args? t->pending_tool_args: "");
 	}
@@ -1016,6 +1083,7 @@ static void service_tools(RCorePluginSession *cps, bool wait) {
 			task_lock (t);
 			busy |= t->state == R2AI_TASK_PENDING || t->state == R2AI_TASK_RUNNING;
 			if (yolo && t->id > last_id && t->state == R2AI_TASK_WAIT_APPROVE
+					&& r_config_get_b (t->llm_core->config, "r2ai.auto.yolo")
 					&& t->submit_config == core->config && t->sandboxed == sandboxed) {
 				id = t->id;
 				sequence = t->tool_sequence;

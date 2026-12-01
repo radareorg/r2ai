@@ -11,6 +11,8 @@ typedef enum {
 	FRONTEND_CHAT,
 	FRONTEND_RAW,
 	CONTINUATION,
+	TEXT_FRONTEND,
+	EMPTY_QUERY,
 } Fixture;
 
 static Fixture fixture;
@@ -176,6 +178,27 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	const bool vertex = !strcmp (name, "vertex_gemini");
 	const RJson *messages = r_json_get (request, gemini? "contents": "messages");
 	assert (messages && messages->children.count);
+	if (fixture == TEXT_FRONTEND || fixture == EMPTY_QUERY) {
+		const char *reply;
+		if (fixture == EMPTY_QUERY) {
+			reply = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"  \","
+				"\"reasoning_content\":\"thinking only\"}}]}";
+		} else if (!requests) {
+			reply = "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":"
+				"\"Checking.\\n<tool_call>{\\\"name\\\":\\\"lookup_note\\\","
+				"\\\"arguments\\\":{}}</tool_call>\"}}]}";
+		} else {
+			const RJson *tool = messages->children.last;
+			check_string (tool, "role", "tool");
+			check_string (tool, "content", frontend_output);
+			reply = final_reply ();
+		}
+		requests++;
+		r_json_free (request);
+		free (copy);
+		*code = 200;
+		return strdup (reply);
+	}
 	if (fixture == CONTINUATION) {
 		const char *reply = final_reply ();
 		const RJson *user = r_json_item (messages, 1);
@@ -445,6 +468,42 @@ static void check_query_continuation(RCorePluginSession *cps) {
 	free (output);
 }
 
+static int check_finished_task(RCorePluginSession *cps, int id, const char *state, const char *key, const char *value) {
+	RCons *cons = cps->core->cons;
+	r_cons_reset (cons);
+	cmd_r2ai (cps, "-sj");
+	char *output = strdup (r_cons_get_buffer (cons, NULL));
+	RJson *status = r_json_parse (output);
+	const RJson *task = r_json_get (status, "tasks")->children.last;
+	assert (r_json_get_num (task, "id") == id);
+	check_string (task, "state", state);
+	check_string (task, key, value);
+	int age = r_json_get_num (task, "age");
+	r_json_free (status);
+	free (output);
+	return age;
+}
+
+static void check_empty_and_text_replies(RCorePluginSession *cps) {
+	requests = 0;
+	fixture = TEXT_FRONTEND;
+	int id = queue_frontend_task (cps, "fixture query");
+	check_frontend_wait (cps, id, 1, "{}", NULL);
+	char *encoded = r_base64_encode_dyn ((const ut8 *)frontend_output, -1);
+	frontend_result (cps, id, 1, encoded);
+	free (encoded);
+	cmd_r2ai (cps, "-sa");
+	assert (requests == 2);
+	check_finished_task (cps, id, "complete", "response", "fixture answer");
+
+	fixture = EMPTY_QUERY;
+	r_config_set (cps->core->config, "r2ai.async.tools", "[]");
+	id = queue_frontend_task (cps, "fixture query");
+	int age = check_finished_task (cps, id, "error", "error", "model finished without a reply");
+	r_sys_sleep (1);
+	assert (age == check_finished_task (cps, id, "error", "error", "model finished without a reply"));
+}
+
 int main(int argc, char **argv) {
 	RCore *core = r_core_new ();
 	RCorePluginSession cps = { .core = core };
@@ -481,6 +540,10 @@ int main(int argc, char **argv) {
 	cmd_r2ai (&cps, "-a fixture query");
 	cmd_r2ai (&cps, "-sa");
 	assert (requests == 1);
+	r_config_set_b (cfg, "r2ai.auto.yolo", true);
+	cmd_r2ai (&cps, "-sa");
+	assert (requests == 1);
+	r_config_set_b (cfg, "r2ai.auto.yolo", false);
 	cmd_r2ai (&cps, "-si 3");
 	cmd_r2ai (&cps, "-sn 3");
 	cmd_r2ai (&cps, "-sa");
@@ -559,6 +622,7 @@ int main(int argc, char **argv) {
 
 	check_frontend_tools (&cps);
 	check_query_continuation (&cps);
+	check_empty_and_text_replies (&cps);
 	r2ai_fini (&cps);
 	r_core_free (core);
 	puts ("Tool round-trip fixtures passed");
