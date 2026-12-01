@@ -39,7 +39,7 @@ endforeach
 
 # Resolve all radare2 dependencies: pkg-config first, then manual search
 r2_deps = []
-foreach name : ['r_core', 'r_util', 'r_cons', 'r_config', 'r_socket']
+foreach name : ['r_core', 'r_bin', 'r_util', 'r_cons', 'r_config', 'r_socket']
   dep = dependency(name, method: 'pkg-config', required: false)
   if not dep.found() and r2_libdirs.length() > 0
     foreach libname : [name, 'lib' + name]
@@ -53,8 +53,8 @@ foreach name : ['r_core', 'r_util', 'r_cons', 'r_config', 'r_socket']
       endif
     endforeach
   endif
-  if name == 'r_core' and not dep.found()
-    error('r_core not found: install radare2 dev files, set PKG_CONFIG_PATH, or use -Dr2_prefix=<prefix>')
+  if name in ['r_core', 'r_bin'] and not dep.found()
+    error(name + ' not found: install radare2 dev files, set PKG_CONFIG_PATH, or use -Dr2_prefix=<prefix>')
   endif
   r2_deps += [dep]
 endforeach
