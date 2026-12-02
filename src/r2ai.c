@@ -830,8 +830,8 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.auto.trace", "Log tool negotiation and approval without request or response contents");
 	r_config_set_b (core->config, "r2ai.auto.yolo", false);
 	r_config_desc (core->config, "r2ai.auto.yolo", "Execute potentially dangerous commands in auto mode without asking");
-	r_config_set_b (core->config, "r2ai.quiet", false);
-	r_config_desc (core->config, "r2ai.quiet", "Show only the final reply in synchronous auto mode with r2ai.auto.yolo enabled");
+	r_config_set_b (core->config, "r2ai.quiet", true);
+	r_config_desc (core->config, "r2ai.quiet", "Hide intermediate replies, tool output, and usage statistics in synchronous auto mode");
 	r_config_set_b (core->config, "r2ai.history", false);
 	r_config_desc (core->config, "r2ai.history", "Keep direct queries (r2ai [query], -d, -i) in the conversation context (see -L, -R)");
 	r_config_set_b (core->config, "r2ai.auto.reset_on_query", false);

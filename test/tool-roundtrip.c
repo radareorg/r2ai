@@ -3,6 +3,7 @@
 
 typedef enum {
 	PLAIN_QUERY,
+	AUTO_ANSWER,
 	OPENAI_CHAT,
 	OLLAMA_CHAT,
 	ANTHROPIC_CHAT,
@@ -68,6 +69,10 @@ static const char *tool_reply(void) {
 
 static const char *final_reply(void) {
 	switch (fixture) {
+	case AUTO_ANSWER:
+		return "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"/bin/ls\","
+			"\"reasoning_content\":\"fixture reasoning\"}}],"
+			"\"usage\":{\"prompt_tokens\":1031,\"completion_tokens\":4,\"total_tokens\":1035}}";
 	case OLLAMA_CHAT:
 		return "{\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}";
 	case ANTHROPIC_CHAT:
@@ -327,7 +332,7 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 			check_results (messages);
 		}
 	}
-	const bool send_call = !requests++ && fixture != PLAIN_QUERY;
+	const bool send_call = !requests++ && fixture != PLAIN_QUERY && fixture != AUTO_ANSWER;
 	r_json_free (request);
 	free (copy);
 	*code = 200;
@@ -578,6 +583,35 @@ static void check_query_command_tool(RCorePluginSession *cps, Fixture format) {
 	check_finished_task (cps, next, "complete", "response", "fixture answer");
 }
 
+static void check_sync_auto_output(RCorePluginSession *cps) {
+	RConfig *cfg = cps->core->config;
+	RCons *cons = cps->core->cons;
+	fixture = AUTO_ANSWER;
+	r_config_set_b (cfg, "r2ai.auto.query", true);
+	r_config_set_b (cfg, "r2ai.markdown", false);
+	r_cons_push (cons);
+	cons->context->noflush = true;
+	requests = 0;
+	cmd_r2ai (cps, "filepath of this file?");
+	assert (requests == 1);
+	assert (!strcmp (r_str_get (r_cons_get_buffer (cons, NULL)), "/bin/ls\n"));
+
+	r_cons_reset (cons);
+	r_config_set_b (cfg, "r2ai.quiet", false);
+	requests = 0;
+	cmd_r2ai (cps, "filepath of this file?");
+	assert (requests == 1);
+	const char *output = r_str_get (r_cons_get_buffer (cons, NULL));
+	assert (strstr (output, "[Assistant]") && strstr (output, "fixture reasoning"));
+	assert (strstr (output, "/bin/ls") && strstr (output, "total: 1035"));
+	r_cons_pop (cons);
+
+	r_config_set_b (cfg, "r2ai.quiet", true);
+	r_config_set_b (cfg, "r2ai.markdown", true);
+	r_config_set_b (cfg, "r2ai.auto.query", false);
+	fixture = PLAIN_QUERY;
+}
+
 int main(int argc, char **argv) {
 	RCore *core = r_core_new ();
 	RCorePluginSession cps = { .core = core };
@@ -590,6 +624,7 @@ int main(int argc, char **argv) {
 	r_config_set (cfg, "r2ai.auto.init_commands", "");
 	cmd_r2ai (&cps, "fixture query");
 	assert (requests == 1);
+	check_sync_auto_output (&cps);
 	requests = 0;
 	r_config_set_b (cfg, "r2ai.async", true);
 	r_config_set_b (cfg, "r2ai.auto.yolo", true);

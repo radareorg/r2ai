@@ -171,7 +171,7 @@ Show tool output in auto mode.
 Allow AI to run commands without approval (dangerous, default false).
 .TP
 .B r2ai.quiet
-Show only the final reply from synchronous \fBr2ai -a\fR runs when \fBr2ai.auto.yolo\fR is enabled (default false).
+Show the final reply and any approval prompts in synchronous auto mode (default true). Set \fBr2ai -e quiet=false\fR to show intermediate replies, tool activity, and usage statistics.
 .TP
 .B r2ai.debug
 Log HTTP methods, endpoints with URL credentials, queries and fragments removed, and response status codes (default false).
