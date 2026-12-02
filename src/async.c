@@ -315,7 +315,8 @@ static RThreadFunctionRet worker_task(RThread *th) {
 		}
 		if (tool_loop) {
 			if (t->steps >= t->max_runs) {
-				return finish (t, R2AI_TASK_ERROR, r_str_newf ("max runs (%d) reached", t->max_runs));
+				return finish (t, R2AI_TASK_ERROR, r_str_newf (
+					"Max runs reached (r2ai.auto.max_runs=%d). Increase this setting to allow more model requests.", t->max_runs));
 			}
 			task_lock (t);
 			t->steps++;

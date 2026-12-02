@@ -818,8 +818,8 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.markdown", "Render LLM responses using the radare2 markdown colorizer");
 	r_config_set_b (core->config, "r2ai.stream", false);
 	r_config_desc (core->config, "r2ai.stream", "Enable streaming responses from the LLM (true/false)");
-	r_config_set_i (core->config, "r2ai.auto.max_runs", 50);
-	r_config_desc (core->config, "r2ai.auto.max_runs", "Maximum model requests per auto-mode or async frontend tool loop");
+	r_config_set_i (core->config, "r2ai.auto.max_runs", 500);
+	r_config_desc (core->config, "r2ai.auto.max_runs", "Maximum model requests per auto-mode or async tool loop");
 	r_config_set_b (core->config, "r2ai.auto.verbose", true);
 	r_config_desc (core->config, "r2ai.auto.verbose", "Show tool output when running automated actions");
 	r_config_set (core->config, "r2ai.auto.init_commands", "i"); // "aaa;iI;afl~[3]"

@@ -107,7 +107,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.markdown    | Render LLM responses with the radare2 markdown colorizer (default: true) |
 | r2ai.wizard      | Auto-start the setup wizard on the first interactive chat session |
 | r2ai.history     | Keep direct queries (`r2ai [query]`, `r2ai -d`, `r2ai -i`) in the conversation context instead of sending each one alone. Inspect it with `r2ai -L`, reset it with `r2ai -R` (default: false) |
-| r2ai.auto.max_runs | Maximum model requests per auto-mode or async frontend tool loop. |
+| r2ai.auto.max_runs | Maximum model requests per auto-mode or async tool loop. Defaults to 500. Set a higher limit with `r2ai -e auto.max_runs=1000`. |
 | r2ai.auto.query | Enable auto mode for bare `r2ai <question>` commands. Defaults to `false`. |
 | r2ai.auto.init_commands | Collect session context when auto mode starts. The default `i` reads binary metadata. Custom commands use the configured approval policy. Use an empty value to skip initialization. |
 | r2ai.auto.trace | Log request mode, tool names, call and result counts, and approval outcomes. The trace omits prompts, command arguments, output, and credentials. Defaults to `false`. |

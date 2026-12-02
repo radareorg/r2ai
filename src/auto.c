@@ -207,7 +207,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	const int max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
 
 	if (n_run > max_runs) {
-		R_LOG_WARN ("Max runs reached");
+		R_LOG_WARN ("Max runs reached (r2ai.auto.max_runs=%d). Increase this setting to allow more model requests.", max_runs);
 		r_cons_flush (core->cons);
 		return;
 	}

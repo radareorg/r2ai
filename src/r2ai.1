@@ -146,7 +146,8 @@ Render LLM responses with the radare2 markdown colorizer (default: true).
 Auto-start the setup wizard on the first interactive chat session.
 .TP
 .B r2ai.auto.max_runs
-Maximum model requests per auto-mode or async frontend tool loop.
+Maximum model requests per auto-mode or async tool loop (default 500).
+Set a higher limit with \fBr2ai -e auto.max_runs=1000\fR.
 .TP
 .B r2ai.auto.query
 Use auto mode for bare r2ai queries (default false).
