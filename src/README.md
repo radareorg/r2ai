@@ -49,7 +49,7 @@ Usage: r2ai   [-args] [...]
 | r2ai -L                 show chat logs (See -Lj for json)
 | r2ai -L-[N]             delete the last (or N last messages from the chat history)
 | r2ai -R                 reset the chat conversation context
-| r2ai -Rq ([text])       refresh and query embeddings (see r2ai.data)
+| r2ai -Rq ([text])       refresh and query embeddings (see r2ai.data and doc/local-index.md)
 | r2ai [query]            query the selected model+provider with the given query
 [0x100003f58]> 
 ```
