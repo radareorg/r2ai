@@ -309,6 +309,9 @@ static bool wizard_should_autorun(RCore *core) {
 	if (!r_config_get_b (core->config, "r2ai.wizard")) {
 		return false;
 	}
+	if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
+		return false;
+	}
 	return r2ai_wizard_isfirsttime ();
 }
 

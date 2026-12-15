@@ -26,7 +26,7 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -ide", "edit SOUL.md and IDENTITY.md personality files",
 	"r2ai", " -id-", "delete SOUL.md and IDENTITY.md personality files",
 	"r2ai", " -m [model]", "show selected model, list suggested ones, choose one",
-	"r2ai", " -p [provider]", "set LLM provider (openai, anthropic, gemini, etc.)",
+	"r2ai", " -p [provider]", "set provider (acp, openai, anthropic, gemini, etc.)",
 	"r2ai", " -q", "list available query prompts",
 	"r2ai", " -qj", "list available query prompts in JSON",
 	"r2ai", " -q [name] (inst)", "run predefined prompt with optional instructions",
@@ -209,13 +209,34 @@ static char *r2ai_apply_offsets(const char *text, RList *offsets, int width) {
 	return r_strbuf_drain (sb);
 }
 
+R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep) {
+	R2AI_State *state = cps->data;
+	char *error = NULL;
+	char *answer = r2ai_acp_query (cps->core, keep? &state->acp: NULL, input, &error);
+	if (error) {
+		R_LOG_ERROR ("%s", error);
+		free (error);
+	}
+	if (keep && answer) {
+		RList *history = r2ai_conversation_get (state);
+		R2AI_Message user = { .role = "user", .content = (char *)input };
+		R2AI_Message assistant = { .role = "assistant", .content = answer };
+		r2ai_msgs_add (history, &user);
+		r2ai_msgs_add (history, &assistant);
+	}
+	return answer;
+}
+
 // query the llm with rag and log the error if any, returns NULL on failure
 // when r2ai.history is set the exchange is kept in the conversation (see -L, -R)
 static char *ask(RCorePluginSession *cps, const char *input, bool chat) {
 	R2AI_State *state = cps->data;
-	RList *history = (chat && r_config_get_b (cps->core->config, "r2ai.history"))
-		? r2ai_conversation_get (state)
-		: NULL;
+	RConfig *config = cps->core->config;
+	bool keep = chat && r_config_get_b (config, "r2ai.history");
+	if (r2ai_is_acp (r_config_get (config, "r2ai.api"))) {
+		return r2ai_acp_chat (cps, input, keep);
+	}
+	RList *history = keep? r2ai_conversation_get (state): NULL;
 	char *err = NULL;
 	char *res = r2ai (cps, (R2AIArgs){ .input = input, .messages = history, .error = &err, .dorag = true });
 	if (err) {
@@ -337,6 +358,8 @@ R_IPI void r2ai_print_response(RCore *core, const char *text) {
 
 static void cmd_r2ai_repl(RCorePluginSession *cps) {
 	RCore *core = cps->core;
+	bool acp = r2ai_is_acp (r_config_get (core->config, "r2ai.api"));
+	R2AIACP *session = NULL;
 	RConfigHold *hold = r_config_hold_new (core->config);
 	r_config_hold (hold, "r2ai.clippy", NULL);
 	r_config_set_b (core->config, "r2ai.clippy", true);
@@ -354,12 +377,26 @@ static void cmd_r2ai_repl(RCorePluginSession *cps) {
 				r_cons_println (core->cons, "/reset   reset conversation");
 				r_cons_println (core->cons, "/quit    same as ^D, leave the repl");
 			} else if (r_str_startswith (ptr, "/reset")) {
+				r2ai_acp_free (session);
+				session = NULL;
 				r_strbuf_free (sb);
 				sb = r_strbuf_new ("");
 				continue;
 			} else if (r_str_startswith (ptr, "/quit")) {
 				break;
 			}
+		}
+		if (acp) {
+			char *error = NULL;
+			char *answer = r2ai_acp_query (core, &session, ptr, &error);
+			if (error) {
+				R_LOG_ERROR ("%s", error);
+			}
+			r2ai_print_response (core, answer);
+			r_cons_flush (core->cons);
+			free (error);
+			free (answer);
+			continue;
 		}
 		r_strbuf_appendf (sb, "User: %s\n", ptr);
 		char *res = ask (cps, r_strbuf_tostring (sb), false);
@@ -376,6 +413,7 @@ static void cmd_r2ai_repl(RCorePluginSession *cps) {
 		}
 		free (res);
 	}
+	r2ai_acp_free (session);
 	r_strbuf_free (sb);
 	r_config_hold_restore (hold);
 	r_config_hold_free (hold);
@@ -432,6 +470,10 @@ static void cmd_r2ai_i(RCorePluginSession *cps, const char *arg) {
 
 static void cmd_r2ai_m(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
+	if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
+		r_cons_println (core->cons, "Select the model in the ACP agent's configuration.");
+		return;
+	}
 	if (R_STR_ISEMPTY (input)) {
 		r_cons_printf (core->cons, "%s\n", r_config_get (core->config, "r2ai.model"));
 	} else {
@@ -548,6 +590,10 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 			r_config_set (core->config, "r2ai.baseurl", baseurl);
 		}
 	} else if (r_str_startswith (input, "-L-")) {
+		if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
+			r_cons_println (core->cons, "The ACP agent owns chat history. Use r2ai -R to start a new session.");
+			return;
+		}
 		const char *arg = r_str_trim_head_ro (input + 3);
 		const int N = atoi (arg);
 		RList *messages = r2ai_conversation_get (state);
@@ -582,9 +628,11 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		cmd_r2ai_R (cps, r_str_trim_head_ro (input + 3), true);
 	} else if (r_str_startswith (input, "-R")) {
 		RList *messages = r2ai_conversation_get (state);
-		if (!messages || r_list_empty (messages)) {
+		if (!state->acp && r_list_empty (messages)) {
 			r_cons_printf (core->cons, "No conversation history to reset\n");
 		} else {
+			r2ai_acp_free (state->acp);
+			state->acp = NULL;
 			r2ai_msgs_clear (messages);
 			R_FREE (state->cache_prefix);
 			r_cons_printf (core->cons, "Chat conversation context has been reset\n");
@@ -769,6 +817,10 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.model", "Model identifier for the selected provider (e.g. gpt-5-mini)");
 	r_config_set (core->config, "r2ai.baseurl", "");
 	r_config_desc (core->config, "r2ai.baseurl", "Full provider API root, including the scheme and any required path");
+	r_config_set (core->config, "r2ai.acp.command", "pmai --acp");
+	r_config_desc (core->config, "r2ai.acp.command", "ACP stdio agent command and arguments");
+	r_config_set_i (core->config, "r2ai.acp.timeout", 300);
+	r_config_desc (core->config, "r2ai.acp.timeout", "ACP setup and prompt timeout in seconds (each)");
 	r_config_set_cb (core->config, "r2ai.apitype", "chat", &cb_r2ai_apitype);
 	r_config_desc (core->config, "r2ai.apitype", "Chat completions (default) or native Ollama generate operation");
 	r_config_set_b (core->config, "r2ai.cacheck", false);
@@ -880,6 +932,8 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r2ai_async_fini (state);
 	r_config_lock (core->config, false);
 	r_config_rm (core->config, "r2ai.api");
+	r_config_rm (core->config, "r2ai.acp.command");
+	r_config_rm (core->config, "r2ai.acp.timeout");
 	r_config_rm (core->config, "r2ai.cmds");
 	r_config_rm (core->config, "r2ai.model");
 	r_config_rm (core->config, "r2ai.apitype");
@@ -912,6 +966,7 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r2ai_conversation_free (state);
 
 	if (state) {
+		r2ai_acp_free (state->acp);
 		r2ai_tools_free (state->tools);
 		state->tools = NULL;
 		r_vdb_free (state->db);

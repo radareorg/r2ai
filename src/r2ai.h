@@ -179,6 +179,7 @@ typedef struct r2ai_state_t {
 	char *vertex_token; // Cached Vertex AI OAuth2 token
 	ut64 vertex_token_expiry; // Monotonic microseconds when the cached token expires
 	char *cache_prefix; // Last chat request prefix used by r2ai.cacheck
+	struct r2ai_acp_t *acp; // ACP conversation, owned by the agent
 } R2AI_State;
 
 // conversation

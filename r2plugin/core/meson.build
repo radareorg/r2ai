@@ -1,5 +1,6 @@
 shared_library(
   'core_r2ai',
+  '../src/acp.c',
   '../src/anthropic.c',
   '../src/apikeys.c',
   '../src/async.c',

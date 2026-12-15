@@ -47,6 +47,7 @@ ifeq ($(USE_LIBCURL),1)
 endif
 
 OBJS=r2ai.o
+OBJS+=acp.o
 OBJS+=apikeys.o
 OBJS+=async.o
 OBJS+=claw.o
@@ -75,6 +76,9 @@ test-tool-roundtrip: $(OBJS)
 	@fixture=$$(mktemp "$${TMPDIR:-/tmp}/r2ai-tool-roundtrip.XXXXXX") || exit 1; \
 	trap 'rm -f "$$fixture"' EXIT; \
 	$(CC) $(CFLAGS) -UNDEBUG -o "$$fixture" ../test/tool-roundtrip.c $(filter-out http.o,$(OBJS)) $(LDFLAGS) -lm && "$$fixture"
+
+test-acp: all
+	python3 ../test/acp.py ./r2ai$(DOTEXE) ./r2ai$(DOTLIB)
 
 # Binary package for r2pm -bi: plugins/, bin/, man/ and prompts/ for this r2 version and platform
 # r2pm -H R2PM_* needs a recent r2pm; fall back to uname when missing
@@ -158,4 +162,4 @@ r2check:
 clean:
 	rm -f *.o *.d
 
-.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test test-tool-roundtrip
+.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test test-tool-roundtrip test-acp

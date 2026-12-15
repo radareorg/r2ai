@@ -62,6 +62,7 @@ endforeach
 common_deps = r2_deps + [cc.find_library('m', required: false)]
 
 srcs = files(
+  'acp.c',
   'anthropic.c',
   'async.c',
   'auto.c',

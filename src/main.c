@@ -16,7 +16,7 @@ static void show_help() {
 		"  -d <query>   Ask a question on the current function\n"
 		"  -do          Decompile current function with source offsets\n"
 		"  -dr          Decompile current function recursively\n"
-		"  -p <provider> Select LLM provider\n"
+		"  -p <provider> Select provider (use acp for a local ACP agent)\n"
 		"  -m <model>   Select LLM model\n"
 		"  -q <query>   Execute predefined prompt query (can be used multiple times)\n"
 		"  -qj          List predefined prompt queries as JSON\n"
@@ -70,6 +70,7 @@ static void r2ai_repl(RCorePluginSession *cps, const char *provider, const char 
 		if (r_cons_is_breaked (core->cons) || R_STR_ISEMPTY (input)) {
 			break;
 		}
+		const bool acp = r2ai_is_acp (r_config_get (core->config, "r2ai.api"));
 		if (input[0] == '!') {
 			// Execute shell command
 			system (input + 1);
@@ -80,12 +81,17 @@ static void r2ai_repl(RCorePluginSession *cps, const char *provider, const char 
 				r_cons_println (core->cons, res);
 				free (res);
 			}
-		} else if (input[0] == 'q') {
+		} else if (input[0] == 'q' && (!acp || !input[1])) {
 			if (r_cons_yesno (core->cons, 'y', "Do you want to quit? (Y/n)")) {
 				break;
 			}
 		} else if (input[0] == '-') {
 			cmd_r2ai (cps, input);
+		} else if (acp) {
+			char *answer = r2ai_acp_chat (cps, input, true);
+			r2ai_print_response (core, answer);
+			free (answer);
+			r_cons_flush (core->cons);
 		} else {
 			// Send message to LLM as part of conversation
 			r_list_append (conversation, r_str_newf ("User: %s", input));
@@ -122,6 +128,7 @@ static void r2ai_repl(RCorePluginSession *cps, const char *provider, const char 
 
 int main(int argc, const char **argv) {
 	int c;
+	int status = 0;
 	const char *provider = NULL;
 	const char *model = NULL;
 	const char *baseurl = NULL;
@@ -259,6 +266,7 @@ int main(int argc, const char **argv) {
 	if (baseurl) {
 		r_config_set (core->config, "r2ai.baseurl", baseurl);
 	}
+	const bool acp_requested = r2ai_is_acp (provider? provider: r_config_get (core->config, "r2ai.api"));
 	if (filename) {
 		char *cmd = r_str_newf ("o %s", filename);
 		r_core_call (core, cmd);
@@ -269,7 +277,7 @@ int main(int argc, const char **argv) {
 			r_core_call (core, seekcmd);
 			free (seekcmd);
 		}
-	} else {
+	} else if (!acp_requested) {
 		r_core_cmd0 (core, CLIPPY " Interesting, no files to analyse. Use -f or :o");
 		r_cons_flush (core->cons);
 	}
@@ -294,6 +302,7 @@ int main(int argc, const char **argv) {
 	if (provider) {
 		r_config_set (core->config, "r2ai.api", provider);
 	}
+	const bool acp = r2ai_is_acp (r_config_get (core->config, "r2ai.api"));
 	if (model) {
 		r_config_set (core->config, "r2ai.model", model);
 	}
@@ -302,6 +311,10 @@ int main(int argc, const char **argv) {
 		char *query = join_argv (argc, argv, opt.ind);
 		char *dcmd = R_STR_ISNOTEMPTY (query)? r_str_newf ("%s %s", dflag, query): strdup (dflag);
 		cmd_r2ai (&cps, dcmd);
+		if (acp && r_config_get_b (core->config, "r2ai.async")) {
+			r2ai_async_cmd (&cps, "a");
+			r2ai_async_cmd (&cps, "qq");
+		}
 		r_cons_flush (core->cons);
 		free (dcmd);
 		free (query);
@@ -336,6 +349,9 @@ int main(int argc, const char **argv) {
 			if (err) {
 				R_LOG_ERROR ("%s", err);
 				free (err);
+				if (acp) {
+					status = 1;
+				}
 			}
 			free (prompt);
 			r_cons_flush (core->cons);
@@ -348,5 +364,5 @@ beach:
 	r_list_free (commands);
 	r2ai_fini (&cps);
 	r_core_free (core);
-	return 0;
+	return status;
 }

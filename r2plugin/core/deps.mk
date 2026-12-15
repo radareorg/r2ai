@@ -1,6 +1,7 @@
 R2AI_CORE_WD=$(LIBR)/xps/p/r2ai
 CFLAGS+=-I$(R2AI_CORE_WD)/src
 R2AI_CORE_OBJ= \
+	$(R2AI_CORE_WD)/src/acp.o \
 	$(R2AI_CORE_WD)/src/anthropic.o \
 	$(R2AI_CORE_WD)/src/apikeys.o \
 	$(R2AI_CORE_WD)/src/async.o \

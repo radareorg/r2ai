@@ -384,9 +384,33 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	r2ai_chat_response_free (response);
 }
 
+R_IPI char *r2ai_acp_auto_query(RCore *core, const char *query) {
+	if (!r_bin_cur (core->bin)) {
+		return strdup (query);
+	}
+	char *info = r2ai_cmdstr (core, "i");
+	char *input = r_str_newf ("Current radare2 address: 0x%" PFMT64x "\n%s\nUser request:\n%s",
+		r_num_get (core->num, "$$"), r_str_get (info), query);
+	free (info);
+	return input;
+}
+
 R_IPI void cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
+	if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
+		if (r_config_get_b (core->config, "r2ai.auto.reset_on_query")) {
+			r2ai_acp_free (state->acp);
+			state->acp = NULL;
+			r2ai_msgs_clear (r2ai_conversation_get (state));
+		}
+		char *query = r2ai_acp_auto_query (core, user_query);
+		char *answer = r2ai_acp_chat (cps, query, true);
+		r2ai_print_response (core, answer);
+		free (answer);
+		free (query);
+		return;
+	}
 	R_LOG_DEBUG ("cmd_r2ai_a called with query: %s", user_query);
 	// Get conversation
 	RList *messages = r2ai_conversation_get (state);
@@ -543,6 +567,10 @@ static void process_conversation_with_llm(RCorePluginSession *cps, bool compact)
 }
 
 R_IPI void cmd_r2ai_c(RCorePluginSession *cps) {
+	if (r2ai_is_acp (r_config_get (cps->core->config, "r2ai.api"))) {
+		r_cons_println (cps->core->cons, "The ACP agent manages conversation context.");
+		return;
+	}
 	process_conversation_with_llm (cps, true);
 }
 

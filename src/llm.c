@@ -24,6 +24,7 @@ static const R2AIProvider r2ai_providers[] = {
 	{ "deepseek", "https://api.deepseek.com/v1", R2AI_API_OPENAI_COMPATIBLE, true, true },
 	{ "vertex", NULL, R2AI_API_VERTEX_GEMINI, false, false },
 	{ "vertex-anthropic", NULL, R2AI_API_VERTEX_ANTHROPIC, false, false },
+	{ "acp", NULL, R2AI_API_ACP, false, false },
 	{ NULL, NULL, R2AI_API_OPENAI_COMPATIBLE, false, false } // sentinel
 };
 
@@ -43,8 +44,37 @@ static bool is_vertex(const R2AIProvider *p) {
 	return p->api_type == R2AI_API_VERTEX_GEMINI || p->api_type == R2AI_API_VERTEX_ANTHROPIC;
 }
 
+static R2AI_ChatResponse *send_acp(RCore *core, R2AIArgs args) {
+	const R2AI_Message *message = r_list_last (args.messages);
+	const char *input = args.input? args.input: message? message->content: NULL;
+	char *prompt = R_STR_ISNOTEMPTY (input) && R_STR_ISNOTEMPTY (args.system_prompt)
+		? r_str_newf ("%s\n\n%s", args.system_prompt, input): NULL;
+	char *error = NULL;
+	char *answer = r2ai_acp_query (core, NULL, prompt? prompt: input, &error);
+	free (prompt);
+	if (error) {
+		if (args.error) {
+			*args.error = error;
+		} else {
+			R_LOG_ERROR ("%s", error);
+			free (error);
+		}
+	}
+	if (!answer) {
+		return NULL;
+	}
+	R2AI_Message *reply = R_NEW0 (R2AI_Message);
+	reply->role = strdup ("assistant");
+	reply->content = answer;
+	R2AI_ChatResponse *response = R_NEW0 (R2AI_ChatResponse);
+	response->message = reply;
+	return response;
+}
+
 R_IPI R2AI_ChatResponse *r2ai_send(RCorePluginSession *cps, const R2AIProvider *p, R2AIArgs args) {
 	switch (p->api_type) {
+	case R2AI_API_ACP:
+		return send_acp (cps->core, args);
 	case R2AI_API_ANTHROPIC:
 		return r2ai_anthropic (cps, args);
 	case R2AI_API_GEMINI:
@@ -115,6 +145,14 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 	if (!provider) {
 		provider = "gemini";
 	}
+	const R2AIProvider *prov = r2ai_get_provider (provider);
+	if (!prov) {
+		R_LOG_ERROR ("Unknown provider: %s", provider);
+		return NULL;
+	}
+	if (prov->api_type == R2AI_API_ACP) {
+		return r2ai_send (cps, prov, args);
+	}
 	R2AI_State *state = cps->data;
 	if (!args.model) {
 		const char *config_model = r_config_get (core->config, "r2ai.model");
@@ -135,11 +173,6 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 	}
 	args.deterministic = r_config_get_b (core->config, "r2ai.deterministic");
 
-	const R2AIProvider *prov = r2ai_get_provider (provider);
-	if (!prov) {
-		R_LOG_ERROR ("Unknown provider: %s", provider);
-		goto cleanup;
-	}
 	const bool raw_tools = use_rawtools (core, prov, &args);
 
 	if (is_vertex (prov)) {
@@ -248,7 +281,7 @@ cleanup:
 
 R_IPI char *r2ai_get_provider_url(RCore *core, const char *provider) {
 	const R2AIProvider *p = r2ai_get_provider (provider);
-	if (!p || is_vertex (p)) {
+	if (!p || is_vertex (p) || p->api_type == R2AI_API_ACP) {
 		return NULL;
 	}
 

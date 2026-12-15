@@ -39,7 +39,7 @@ static bool is_done(R2AITaskState st) {
 }
 
 static bool task_needs_force_kill_locked(const R2AITask *t) {
-	return !is_done (t->state) && t->state != R2AI_TASK_WAIT_FRONTEND;
+	return !r2ai_is_acp (t->provider) && !is_done (t->state) && t->state != R2AI_TASK_WAIT_FRONTEND;
 }
 
 static int task_age(const R2AITask *t) {
@@ -110,6 +110,8 @@ static void task_free(R2AITask *t) {
 	free (t->system_prompt);
 	free (t->model);
 	free (t->provider);
+	free (t->acp_cwd);
+	r2ai_acp_free (t->acp);
 	r_strbuf_free (t->output);
 	free (t->error);
 	pending_clear (t);
@@ -188,6 +190,38 @@ static void record_message(R2AITask *t, const R2AI_Message *m) {
 		task_append_outputf (t, "%s\n", m->content);
 	}
 	r2ai_msgs_add (t->messages, m);
+}
+
+static bool cancel_acp(void *user) {
+	return cancelled (user);
+}
+
+static RThreadFunctionRet run_acp_task(R2AITask *t) {
+	if (cancelled (t)) {
+		return finish (t, R2AI_TASK_CANCELLED, NULL);
+	}
+	if (t->sandboxed) {
+		return finish (t, R2AI_TASK_ERROR, strdup ("ACP agent execution is unavailable in the radare2 sandbox"));
+	}
+	task_lock (t);
+	t->steps = 1;
+	task_unlock (t);
+	const R2AI_Message *message = r_list_last (t->messages);
+	char *error = NULL;
+	char *answer = r2ai_acp_prompt (t->llm_core->config, &t->acp, t->acp_cwd, message? message->content: NULL,
+		cancel_acp, t, &error);
+	if (cancelled (t)) {
+		free (answer);
+		free (error);
+		return finish (t, R2AI_TASK_CANCELLED, NULL);
+	}
+	if (!answer) {
+		return finish (t, R2AI_TASK_ERROR, error);
+	}
+	R2AI_Message reply = { .role = "assistant", .content = answer };
+	record_message (t, &reply);
+	free (answer);
+	return finish (t, R2AI_TASK_COMPLETE, NULL);
 }
 
 static bool valid_tool_calls(const RList *calls) {
@@ -307,8 +341,11 @@ static bool wait_tool(R2AITask *t, const R2AI_ToolCall *tc) {
 
 static RThreadFunctionRet worker_task(RThread *th) {
 	R2AITask *t = (R2AITask *)th->user;
-	bool tool_loop = t->kind == R2AI_TASK_AUTO || !r_list_empty (t->tools);
 	task_start (t);
+	if (r2ai_is_acp (t->provider)) {
+		return run_acp_task (t);
+	}
+	bool tool_loop = t->kind == R2AI_TASK_AUTO || !r_list_empty (t->tools);
 	for (;;) {
 		if (cancelled (t)) {
 			return finish (t, R2AI_TASK_CANCELLED, NULL);
@@ -416,12 +453,16 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	R2AITask *t = R_NEW0 (R2AITask);
 	const bool auto_mode = kind == R2AI_TASK_AUTO;
 	const bool command_tool = r_config_get_b (core->config, "r2ai.async.r2cmd");
+	t->provider = r_str_new (r_config_get (core->config, "r2ai.api"));
+	const bool acp = r2ai_is_acp (t->provider);
 	t->messages = history? history: r2ai_msgs_new ();
-	if (auto_mode) {
+	if (auto_mode && !acp) {
 		r2ai_auto_add_query (cps, t->messages, query);
 	} else {
-		R2AI_Message message = { .role = "user", .content = (char *)query };
+		char *context = auto_mode? r2ai_acp_auto_query (core, query): NULL;
+		R2AI_Message message = { .role = "user", .content = context? context: (char *)query };
 		r2ai_msgs_add (t->messages, &message);
+		free (context);
 	}
 	t->cps = cps;
 	t->submit_config = core->config;
@@ -435,6 +476,14 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->state = R2AI_TASK_PENDING;
 	t->title = strdup (title? title: "");
 	t->query = strdup (query? query: "");
+	t->lock = r_th_lock_new (false);
+	t->gate = r_th_sem_new (0);
+	t->output = r_strbuf_new (NULL);
+	t->created = time (NULL);
+	if (acp) {
+		t->acp_cwd = r_sys_getdir ();
+		return t;
+	}
 	// resolve the system prompt here, workers must not read the config
 	if (R_STR_ISEMPTY (system_prompt) && auto_mode) {
 		t->system_prompt = r2ai_auto_system_prompt (cps);
@@ -447,9 +496,7 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 			: r_str_new (base);
 	}
 	const char *m = r_config_get (core->config, "r2ai.model");
-	const char *p = r_config_get (core->config, "r2ai.api");
 	t->model = m? strdup (m): NULL;
-	t->provider = p? strdup (p): NULL;
 	t->max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
 	if (auto_mode || command_tool) {
 		RList *tools = r2ai_get_tools (core, cps->data);
@@ -478,10 +525,6 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 			r_list_append (t->tools, tool);
 		}
 	}
-	t->lock = r_th_lock_new (false);
-	t->gate = r_th_sem_new (0);
-	t->output = r_strbuf_new (NULL);
-	t->created = time (NULL);
 	return t;
 }
 
@@ -493,8 +536,9 @@ static int queue_register(R2AITaskQueue *q, R2AITask *t) {
 	return t->id;
 }
 
-static int submit(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *sysp, RList *history) {
+static int submit(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *sysp, RList *history, R2AIACP *acp) {
 	R2AITask *t = task_new (cps, kind, title, query, sysp, history);
+	t->acp = acp;
 	int id = queue_register (queue (cps), t);
 	t->thread = r_th_new (worker_task, t, 0);
 	if (t->thread) {
@@ -510,14 +554,14 @@ R_IPI int r2ai_async_query(RCorePluginSession *cps,
 	const char *title,
 	const char *query,
 	const char *sysp) {
-	return submit (cps, R2AI_TASK_QUERY, title, query, sysp, NULL);
+	return submit (cps, R2AI_TASK_QUERY, title, query, sysp, NULL, NULL);
 }
 
 R_IPI int r2ai_async_auto(RCorePluginSession *cps,
 	const char *title,
 	const char *query,
 	const char *sysp) {
-	return submit (cps, R2AI_TASK_AUTO, title, query, sysp, NULL);
+	return submit (cps, R2AI_TASK_AUTO, title, query, sysp, NULL, NULL);
 }
 
 static void drop_task_locked(R2AITaskQueue *q, R2AITask *t);
@@ -905,24 +949,37 @@ static void continue_query(RCorePluginSession *cps, const char *args) {
 	}
 	task_lock (t);
 	RList *history = NULL;
+	R2AIACP *acp = NULL;
+	R2AITaskKind kind = t->kind;
 	RConfig *config = core->config;
-	if (t->kind == R2AI_TASK_QUERY && final_response_locked (t)
+	if (final_response_locked (t)
 			&& t->submit_config == config && t->sandboxed == r_sandbox_enable (false)
-			&& !strcmp (r_str_get (t->provider), r_str_get (r_config_get (config, "r2ai.api")))
-			&& !strcmp (r_str_get (t->model), r_str_get (r_config_get (config, "r2ai.model")))) {
-		history = r2ai_msgs_new ();
-		RListIter *iter;
-		R2AI_Message *message;
-		r_list_foreach (t->messages, iter, message) {
-			r2ai_msgs_add (history, message);
+			&& !strcmp (r_str_get (t->provider), r_str_get (r_config_get (config, "r2ai.api")))) {
+		if (r2ai_is_acp (t->provider)) {
+			const char *command = r_config_get (config, "r2ai.acp.command");
+			const char *previous = r_config_get (t->llm_core->config, "r2ai.acp.command");
+			char *cwd = r_sys_getdir ();
+			if (t->acp && cwd && !strcmp (cwd, t->acp_cwd) && !strcmp (r_str_get (command), r_str_get (previous))) {
+				/* A live agent session has one owner and one next turn. */
+				acp = t->acp;
+				t->acp = NULL;
+			}
+			free (cwd);
+		} else if (kind == R2AI_TASK_QUERY && !strcmp (r_str_get (t->model), r_str_get (r_config_get (config, "r2ai.model")))) {
+			history = r2ai_msgs_new ();
+			RListIter *iter;
+			R2AI_Message *message;
+			r_list_foreach (t->messages, iter, message) {
+				r2ai_msgs_add (history, message);
+			}
 		}
 	}
 	task_unlock (t);
 	queue_unlock (queue (cps));
-	if (history) {
-		submit (cps, R2AI_TASK_QUERY, query, query, NULL, history);
+	if (history || acp) {
+		submit (cps, kind, query, query, NULL, history, acp);
 	} else {
-		r_cons_printf (core->cons, "Cannot continue task %d with the current session and model\n", (int)id);
+		r_cons_printf (core->cons, "Cannot continue task %d with the current session and provider settings\n", (int)id);
 	}
 	free (query);
 }
