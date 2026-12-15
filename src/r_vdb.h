@@ -12,7 +12,7 @@ typedef struct {
 
 /* Local document index with exact TF-IDF cosine ranking */
 typedef struct {
-	char **docs; // unique documents, insertion order
+	char **docs; // unique documents, sorted by text once the index is built
 	int ndocs;
 	int doccap;
 	RVdbTerm *terms; // vocabulary sorted by term
@@ -20,7 +20,9 @@ typedef struct {
 	bool dirty; // index must be built before querying
 } RVdb;
 
-/* A single ranked document. dist_sq is squared euclidean over unit vectors */
+/* A single ranked document. dist_sq is squared euclidean over unit vectors.
+ * text is owned by the index, so it is only valid until the next rebuild
+ * (any r_vdb_insert () after a query) or r_vdb_free (). */
 typedef struct {
 	const char *text;
 	float dist_sq;

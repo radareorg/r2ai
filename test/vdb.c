@@ -354,6 +354,32 @@ static void test_utf8(void) {
 	r_vdb_free (db);
 }
 
+/* ascii queries must find accented words, in NFC and in NFD form */
+static void test_accents(void) {
+	RVdb *db = r_vdb_new ();
+	r_vdb_insert (db, "café au lait");          /* NFC e acute */
+	r_vdb_insert (db, "el sen\xcc\x83or de la casa"); /* NFD n + tilde */
+	r_vdb_insert (db, "naïve Über Brücke ß");
+	r_vdb_insert (db, "unrelated filler content");
+	RVdbResultSet *rs = r_vdb_query (db, "cafe", 2);
+	CHECK (rs && rs->size > 0 && !strcmp (rs->results[0].text, "café au lait"),
+		"an ascii query must match an NFC accented word");
+	r_vdb_result_free (rs);
+	rs = r_vdb_query (db, "senor casa", 2);
+	CHECK (rs && rs->size > 0 && strstr (rs->results[0].text, "la casa"),
+		"NFD accents must fold like ascii (got %s)", rs && rs->size? rs->results[0].text: "none");
+	r_vdb_result_free (rs);
+	rs = r_vdb_query (db, "naive uber brucke ss", 2);
+	CHECK (rs && rs->size > 0 && strstr (rs->results[0].text, "naïve"),
+		"every accented word must fold (got %s)", rs && rs->size? rs->results[0].text: "none");
+	r_vdb_result_free (rs);
+	rs = r_vdb_query (db, "café", 2);
+	CHECK (rs && rs->size > 0 && !strcmp (rs->results[0].text, "café au lait"),
+		"an accented query must still match itself");
+	r_vdb_result_free (rs);
+	r_vdb_free (db);
+}
+
 static void test_scale(void) {
 	const int n = 5000;
 	RVdb *db = r_vdb_new ();
@@ -390,6 +416,7 @@ int main(void) {
 	test_order_independence ();
 	test_zero_signal_query ();
 	test_utf8 ();
+	test_accents ();
 	test_scale ();
 	printf ("%d checks, %d failures\n", checks, fails);
 	return fails? 1: 0;
