@@ -440,7 +440,7 @@ static void cmd_r2ai_R(RCorePluginSession *cps, const char *q, bool refresh) {
 	int i;
 	for (i = 0; i < rs->size; i++) {
 		RVdbResult *r = &rs->results[i];
-		r_cons_printf (core->cons, "%2d) %.4f %s\n", i + 1, r->dist_sq, r->node->text);
+		r_cons_printf (core->cons, "%2d) %.4f %s\n", i + 1, r->dist_sq, r->text);
 	}
 	r_vdb_result_free (rs);
 }

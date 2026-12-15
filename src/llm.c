@@ -217,34 +217,41 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 	if (args.input && r_config_get_b (core->config, "r2ai.data")) {
 		const int K = r_config_get_i (core->config, "r2ai.data.nth");
 		if (!state->db) {
-			state->db = r_vdb_new (R2AI_DEFAULT_VECTORS);
+			state->db = r_vdb_new ();
 			r2ai_refresh_embeddings (cps);
 		}
-		RStrBuf *sb = r_strbuf_new ("");
-		r_strbuf_appendf (sb, "\n ## Query\n\n%s\n ## Context\n", args.input);
+		/* only inject documents that share a term with the query (dist_sq < 2) */
+		RStrBuf *ctx = r_strbuf_new ("");
 		RVdbResultSet *rs = r_vdb_query (state->db, args.input, K);
 		if (rs) {
 			int i;
 			for (i = 0; i < rs->size; i++) {
 				RVdbResult *r = &rs->results[i];
-				KDNode *n = r->node;
-				r_strbuf_appendf (sb, "- %s.\n", n->text);
+				if (r->dist_sq < 2.0f) {
+					r_strbuf_appendf (ctx, "- %s.\n", r->text);
+				}
 			}
 			r_vdb_result_free (rs);
 		}
-		char *m = r_strbuf_drain (sb);
-		int last = r_list_length (args.messages) - 1;
-		R2AI_Message *last_msg = (last >= 0)? r_list_get_n (args.messages, last): NULL;
-		if (last_msg && last_msg->role && !strcmp (last_msg->role, "user")) {
-			free ((char *)last_msg->content);
-			last_msg->content = m;
-			context_pullback = last;
-		} else {
-			R2AI_Message msg = { .role = "user", .content = m };
-			context_pullback = r_list_length (args.messages);
-			r2ai_msgs_add (args.messages, &msg);
-			free (m);
+		if (R_STR_ISNOTEMPTY (r_strbuf_get (ctx))) {
+			RStrBuf *sb = r_strbuf_new ("");
+			r_strbuf_appendf (sb, "\n ## Query\n\n%s\n ## Context\n", args.input);
+			r_strbuf_append (sb, r_strbuf_get (ctx));
+			char *m = r_strbuf_drain (sb);
+			int last = r_list_length (args.messages) - 1;
+			R2AI_Message *last_msg = (last >= 0)? r_list_get_n (args.messages, last): NULL;
+			if (last_msg && last_msg->role && !strcmp (last_msg->role, "user")) {
+				free ((char *)last_msg->content);
+				last_msg->content = m;
+				context_pullback = last;
+			} else {
+				R2AI_Message msg = { .role = "user", .content = m };
+				context_pullback = r_list_length (args.messages);
+				r2ai_msgs_add (args.messages, &msg);
+				free (m);
+			}
 		}
+		r_strbuf_free (ctx);
 	}
 
 	args.thinking_tokens = r_config_get_i (core->config, "r2ai.thinking_tokens");
@@ -397,7 +404,7 @@ R_IPI void r2ai_list_providers(RCore *core, RStrBuf *sb) {
 R_IPI void r2ai_refresh_embeddings(RCorePluginSession *cps) {
 	R2AI_State *state = cps->data;
 	r_vdb_free (state->db);
-	state->db = r_vdb_new (R2AI_DEFAULT_VECTORS);
+	state->db = r_vdb_new ();
 	const char *path = r_config_get (cps->core->config, "r2ai.data.path");
 	RList *files = r_sys_dir (path);
 	if (r_list_empty (files)) {

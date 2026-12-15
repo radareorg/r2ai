@@ -2,134 +2,321 @@
 
 #include "r2ai.h"
 
-static Vector vector_new(int dim) {
-	Vector v;
-	v.dim = dim;
-	v.data = (float *)calloc (dim, sizeof (float));
-	return v;
+/* Exact TF-IDF cosine ranking over an inverted index.
+ * Documents and queries use the same corpus statistics, so scores do not
+ * depend on insertion order and no hashing/dimension collisions are involved.
+ * Documents are L2 normalized and distances are squared euclidean
+ * (2 - 2 * cosine), matching what the rest of the code prints. */
+
+typedef struct {
+	int doc;
+	float weight;
+} Posting;
+
+static bool wordchar(int c) {
+	return isalnum (c) || (c & 0x80); // keep utf-8 words in one piece
 }
 
-static void vector_free(Vector *v) {
-	if (v) {
-		free (v->data);
-		v->dim = 0;
-	}
+static int cmp_str(const void *a, const void *b) {
+	return strcmp (*(const char *const *)a, *(const char *const *)b);
 }
 
-/*-------------------------------
- * Distance Function Using Squared Euclidean Distance
- * For two unit vectors: dist^2 = 2 - 2 *(dot product)
- *-------------------------------*/
-static float squared_distance(const Vector *a, const Vector *b) {
-	if (a->dim != b->dim) {
-		return 1e30f; // dimension mismatch
-	}
-	float dist = 0.0f;
-	for (int i = 0; i < a->dim; i++) {
-		float diff = a->data[i] - b->data[i];
-		dist += diff * diff;
-	}
-	return dist;
+static int cmp_term(const void *key, const void *elem) {
+	return strcmp ((const char *)key, ((const RVdbTerm *)elem)->term);
 }
 
-/*-------------------------------
-KDNode Utility Functions
--------------------------------*/
-static KDNode *create_kdnode(const Vector *v, const char *text, int split_dim) {	KDNode *node = (KDNode *)calloc (1, sizeof (KDNode));
-	if (!node) {
-		return NULL;
+static void tokens_free(char **toks, int n) {
+	int i;
+	for (i = 0; i < n; i++) {
+		free (toks[i]);
 	}
-	node->point.dim = v->dim;
-	node->point.data = (float *)malloc (sizeof (float) * v->dim);
-	if (!node->point.data) {
-		free (node);
-		return NULL;
-	}
-	memcpy (node->point.data, v->data, sizeof (float) * v->dim);
-	node->text = text? strdup (text): NULL;
-	node->split_dim = split_dim;
-	node->left = NULL;
-	node->right = NULL;
-	return node;
+	free (toks);
 }
 
-static void kdnode_free(KDNode *node) {
-	if (!node) {
-		return;
+/* Split on non alphanumeric characters, lowercase ascii, skip empty tokens */
+static char **tokenize(const char *text, int *count) {
+	int n = 0, cap = 16;
+	char **toks = malloc (cap * sizeof (char *));
+	char *buf = strdup (text);
+	char *p = buf;
+	while (toks && p && *p) {
+		char save, *start;
+		while (*p && !wordchar ((unsigned char)*p)) {
+			p++;
+		}
+		if (!*p) {
+			break;
+		}
+		start = p;
+		while (*p && wordchar ((unsigned char)*p)) {
+			if ((unsigned char)*p < 0x80) {
+				*p = (char)tolower ((unsigned char)*p);
+			}
+			p++;
+		}
+		save = *p;
+		*p = 0;
+		if (n == cap) {
+			char **nw;
+			cap <<= 1;
+			nw = realloc (toks, cap * sizeof (char *));
+			if (!nw) {
+				break;
+			}
+			toks = nw;
+		}
+		toks[n++] = strdup (start);
+		if (!save) {
+			break;
+		}
+		*p = save;
 	}
-	kdnode_free (node->left);
-	kdnode_free (node->right);
-	if (node->text) {
-		free (node->text);
-		node->text = NULL;
-	}
-	vector_free (&node->point);
-	free (node);
+	free (buf);
+	*count = n;
+	return toks;
 }
 
-RVdb *r_vdb_new(int dim) {
-	RVdb *db = R_NEW0 (RVdb);
-	db->dimension = dim;
-	db->tokens = r_list_newf (token_free);
-	return db;
+static float idf_weight(int total, int df) {
+	return log (((float)total + 1.0f) / ((float)df + 1.0f)) + 1.0f;
+}
+
+static void postings_add(RVdbTerm *term, int doc, float weight) {
+	if (term->count == term->capacity) {
+		int cap = term->capacity? term->capacity << 1: 8;
+		Posting *p = realloc (term->postings, cap * sizeof (Posting));
+		if (!p) {
+			return;
+		}
+		term->postings = p;
+		term->capacity = cap;
+	}
+	((Posting *)term->postings)[term->count].doc = doc;
+	((Posting *)term->postings)[term->count].weight = weight;
+	term->count++;
+}
+
+static void index_free(RVdb *db) {
+	int i;
+	for (i = 0; i < db->nterms; i++) {
+		free (db->terms[i].term);
+		free (db->terms[i].postings);
+	}
+	R_FREE (db->terms);
+	db->nterms = 0;
+}
+
+RVdb *r_vdb_new(void) {
+	return R_NEW0 (RVdb);
 }
 
 void r_vdb_free(RVdb *db) {
 	if (db) {
-		r_list_free (db->tokens);
-		kdnode_free (db->root);
+		int i;
+		index_free (db);
+		for (i = 0; i < db->ndocs; i++) {
+			free (db->docs[i]);
+		}
+		free (db->docs);
 		free (db);
 	}
 }
 
-/* Recursive KD-tree insertion */
-static KDNode *kd_insert_recursive(KDNode *node, const Vector *v, const char *text, int depth, int dimension) {	if (node == NULL) {
-		int split_dim = depth % dimension;
-		return create_kdnode (v, text, split_dim);
-	}
-	int axis = node->split_dim;
-	KDNode *child = kd_insert_recursive (
-		(v->data[axis] < node->point.data[axis]) ? node->left : node->right,
-		v, text, depth + 1, dimension);
-	if (!child) {
-		return node; // allocation failed, keep existing tree
-	}
-	if (v->data[axis] < node->point.data[axis]) {
-		node->left = child;
-	} else {
-		node->right = child;
-	}
-	return node;
-}
-
-#include "vdb_embed.inc.c"
-
 void r_vdb_insert(RVdb *db, const char *text) {
-	if (!db || !text) {
+	if (!db || !text || !*text) {
 		return;
 	}
-	float *embedding = (float *)calloc (db->dimension, sizeof (float));
-	compute_embedding (db, text, embedding, db->dimension, true);
-	Vector v;
-	v.dim = db->dimension;
-	v.data = embedding;
-	db->root = kd_insert_recursive (db->root, &v, text, 0, db->dimension);
-	db->size++;
-	free (embedding);
+	if (db->ndocs == db->doccap) {
+		int cap = db->doccap? db->doccap << 1: 64;
+		char **docs = realloc (db->docs, cap * sizeof (char *));
+		if (!docs) {
+			return;
+		}
+		db->docs = docs;
+		db->doccap = cap;
+	}
+	db->docs[db->ndocs++] = strdup (text);
+	db->dirty = true;
 }
 
-// K-NN Search Data Structures and Helpers
-static RVdbResultSet *create_knn_result_set(int capacity) {	RVdbResultSet *rs = (RVdbResultSet *)calloc (1, sizeof (RVdbResultSet));
-	if (!rs) {
+/* Repeated lines are dropped so they cannot skew document frequencies */
+static void docs_dedup(RVdb *db) {
+	int i, k = 0;
+	if (db->ndocs < 2) {
+		return;
+	}
+	qsort (db->docs, db->ndocs, sizeof (char *), cmp_str);
+	for (i = 0; i < db->ndocs; i++) {
+		if (k > 0 && !strcmp (db->docs[k - 1], db->docs[i])) {
+			free (db->docs[i]);
+		} else {
+			db->docs[k++] = db->docs[i];
+		}
+	}
+	db->ndocs = k;
+}
+
+/* Collect the vocabulary and the document frequency of every term */
+static void build_vocabulary(RVdb *db) {
+	int n = 0, cap = 64, doc, i;
+	char **all = malloc (cap * sizeof (char *));
+	for (doc = 0; doc < db->ndocs; doc++) {
+		int cnt = 0;
+		char **toks = tokenize (db->docs[doc], &cnt);
+		qsort (toks, cnt, sizeof (char *), cmp_str);
+		for (i = 0; i < cnt; i++) {
+			if (i > 0 && !strcmp (toks[i], toks[i - 1])) {
+				continue;
+			}
+			if (n == cap) {
+				char **nw;
+				cap <<= 1;
+				nw = realloc (all, cap * sizeof (char *));
+				if (!nw) {
+					break;
+				}
+				all = nw;
+			}
+			all[n++] = strdup (toks[i]);
+		}
+		tokens_free (toks, cnt);
+	}
+	qsort (all, n, sizeof (char *), cmp_str);
+	db->terms = calloc (n + 1, sizeof (RVdbTerm));
+	db->nterms = 0;
+	for (i = 0; i < n; ) {
+		int j = i + 1;
+		while (j < n && !strcmp (all[i], all[j])) {
+			free (all[j]);
+			j++;
+		}
+		db->terms[db->nterms].term = all[i];
+		db->terms[db->nterms].df = j - i;
+		db->nterms++;
+		i = j;
+	}
+	free (all);
+}
+
+/* Weight every document: (1 + log tf) * idf, normalized to unit length */
+static void build_postings(RVdb *db) {
+	int doc, i;
+	for (doc = 0; doc < db->ndocs; doc++) {
+		int cnt = 0, nrun = 0;
+		char **toks = tokenize (db->docs[doc], &cnt);
+		qsort (toks, cnt, sizeof (char *), cmp_str);
+		float *weights = calloc (cnt + 1, sizeof (float));
+		RVdbTerm **terms = calloc (cnt + 1, sizeof (RVdbTerm *));
+		double norm_sq = 0.0;
+		for (i = 0; i < cnt; ) {
+			int tf = 1;
+			RVdbTerm *t;
+			while (i + tf < cnt && !strcmp (toks[i], toks[i + tf])) {
+				tf++;
+			}
+			t = bsearch (toks[i], db->terms, db->nterms, sizeof (RVdbTerm), cmp_term);
+			terms[nrun] = t;
+			weights[nrun] = t? (1.0f + log ((float)tf)) * idf_weight (db->ndocs, t->df): 0.0f;
+			norm_sq += (double)weights[nrun] * weights[nrun];
+			nrun++;
+			i += tf;
+		}
+		if (norm_sq > 0.0) {
+			double norm = sqrt (norm_sq);
+			for (i = 0; i < nrun; i++) {
+				if (terms[i]) {
+					postings_add (terms[i], doc, (float)(weights[i] / norm));
+				}
+			}
+		}
+		free (terms);
+		free (weights);
+		tokens_free (toks, cnt);
+	}
+}
+
+static void r_vdb_build(RVdb *db) {
+	if (db->dirty) {
+		index_free (db);
+		docs_dedup (db);
+		if (db->ndocs > 0) {
+			build_vocabulary (db);
+			build_postings (db);
+		}
+		db->dirty = false;
+	}
+}
+
+RVdbResultSet *r_vdb_query(RVdb *db, const char *text, int k) {
+	if (!db || !text || k < 1) {
 		return NULL;
 	}
-	rs->results = (RVdbResult *)calloc (capacity, sizeof (RVdbResult));
-	if (!rs->results) {
-		free (rs);
+	r_vdb_build (db);
+	if (db->ndocs < 1) {
 		return NULL;
 	}
-	rs->capacity = capacity;
-	rs->size = 0;
+	int cnt = 0, i;
+	char **toks = tokenize (text, &cnt);
+	qsort (toks, cnt, sizeof (char *), cmp_str);
+	/* resolve the query terms and their weights */
+	int nq = 0;
+	RVdbTerm **qterms = calloc (cnt + 1, sizeof (RVdbTerm *));
+	float *qweights = calloc (cnt + 1, sizeof (float));
+	double norm_sq = 0.0;
+	for (i = 0; i < cnt; ) {
+		int tf = 1;
+		RVdbTerm *t;
+		while (i + tf < cnt && !strcmp (toks[i], toks[i + tf])) {
+			tf++;
+		}
+		t = bsearch (toks[i], db->terms, db->nterms, sizeof (RVdbTerm), cmp_term);
+		if (t) { // unknown terms cannot match any document
+			float w = (1.0f + log ((float)tf)) * idf_weight (db->ndocs, t->df);
+			qterms[nq] = t;
+			qweights[nq] = w;
+			norm_sq += (double)w * w;
+			nq++;
+		}
+		i += tf;
+	}
+	tokens_free (toks, cnt);
+	RVdbResultSet *rs = NULL;
+	float *scores = (norm_sq > 0.0)? calloc (db->ndocs, sizeof (float)): NULL;
+	if (scores) {
+		double norm = sqrt (norm_sq);
+		for (i = 0; i < nq; i++) {
+			int j;
+			for (j = 0; j < qterms[i]->count; j++) {
+				Posting *p = &((Posting *)qterms[i]->postings)[j];
+				scores[p->doc] += (float)((double)qweights[i] / norm) * p->weight;
+			}
+		}
+		rs = R_NEW0 (RVdbResultSet);
+		rs->capacity = k;
+		rs->results = calloc (k, sizeof (RVdbResult));
+		for (i = 0; i < db->ndocs && rs->results; i++) {
+			float dist = 2.0f - 2.0f * scores[i];
+			int pos;
+			if (dist < 0.0f) {
+				dist = 0.0f;
+			}
+			if (rs->size == k && dist >= rs->results[k - 1].dist_sq) {
+				continue;
+			}
+			pos = (rs->size < k)? rs->size: k - 1;
+			while (pos > 0 && rs->results[pos - 1].dist_sq > dist) {
+				rs->results[pos] = rs->results[pos - 1];
+				pos--;
+			}
+			rs->results[pos].text = db->docs[i];
+			rs->results[pos].dist_sq = dist;
+			if (rs->size < k) {
+				rs->size++;
+			}
+		}
+	}
+	free (scores);
+	free (qterms);
+	free (qweights);
 	return rs;
 }
 
@@ -138,139 +325,4 @@ void r_vdb_result_free(RVdbResultSet *rs) {
 		free (rs->results);
 		free (rs);
 	}
-}
-
-/* Swap helper */
-static void swap_knn(RVdbResult *a, RVdbResult *b) {
-	RVdbResult tmp = *a;
-	*a = *b;
-	*b = tmp;
-}
-
-/* Heapify up (max-heap) */
-static void heapify_up(RVdbResultSet *rs, int idx) {
-	while (idx > 0) {
-		int parent = (idx - 1) / 2;
-		if (rs->results[idx].dist_sq > rs->results[parent].dist_sq) {
-			swap_knn (&rs->results[idx], &rs->results[parent]);
-			idx = parent;
-		} else {
-			break;
-		}
-	}
-}
-
-/* Heapify down (max-heap) */
-static void heapify_down(RVdbResultSet *rs, int idx) {
-	while (1) {
-		int left = 2 * idx + 1;
-		int right = 2 * idx + 2;
-		int largest = idx;
-		if (left < rs->size && rs->results[left].dist_sq > rs->results[largest].dist_sq) {
-			largest = left;
-		}
-		if (right < rs->size && rs->results[right].dist_sq > rs->results[largest].dist_sq) {
-			largest = right;
-		}
-		if (largest == idx) {
-			break;
-		}
-		swap_knn (&rs->results[idx], &rs->results[largest]);
-		idx = largest;
-	}
-}
-
-/* Insert a new candidate into the result set. */
-static void knn_insert_result(RVdbResultSet *rs, KDNode *node, float dist_sq) {
-	if (rs->size < rs->capacity) {
-		int idx = rs->size;
-		rs->results[idx].node = node;
-		rs->results[idx].dist_sq = dist_sq;
-		rs->size++;
-		heapify_up (rs, idx);
-	} else {
-		if (dist_sq < rs->results[0].dist_sq) {
-			rs->results[0].node = node;
-			rs->results[0].dist_sq = dist_sq;
-			heapify_down (rs, 0);
-		}
-	}
-}
-
-/* The largest distance in the set (for max-heap) is at rs->results[0] */
-static float knn_worst_dist(const RVdbResultSet *rs) {
-	if (rs->size == 0) {
-		return 1e30f;
-	}
-	return rs->results[0].dist_sq;
-}
-
-static int compare_knn_result(const void *a, const void *b) {
-	const float d1 = ((RVdbResult *)a)->dist_sq;
-	const float d2 = ((RVdbResult *)b)->dist_sq;
-	if (d1 < d2) {
-		return -1;
-	}
-	if (d1 > d2) {
-		return 1;
-	}
-	return 0;
-}
-
-/* K-NN Search (using squared Euclidean distance) */
-void kd_search_knn_recursive(KDNode *node, const Vector *query, RVdbResultSet *rs, int depth, int dim) {
-	if (!node) {
-		return;
-	}
-	float dist_sq = squared_distance (query, &node->point);
-	knn_insert_result (rs, node, dist_sq);
-
-	int axis = node->split_dim;
-	float diff = query->data[axis] - node->point.data[axis];
-	KDNode *first = (diff < 0)? node->left: node->right;
-	KDNode *second = (diff < 0)? node->right: node->left;
-
-	kd_search_knn_recursive (first, query, rs, depth + 1, dim);
-
-	float diff_sq = diff * diff;
-	float worst = knn_worst_dist (rs);
-	if (diff_sq < worst) {
-		kd_search_knn_recursive (second, query, rs, depth + 1, dim);
-	}
-}
-
-/*
- * Find the k nearest neighbors to the embedding computed from `query_data`.
- * Returns a RVdbResultSet that must be freed by the caller.
- */
-RVdbResultSet *r_vdb_query_embedding(RVdb *db, const float *query_data, int k) {	if (!db || db->size == 0 || k <= 0) {
-		return NULL;
-	}
-	Vector query_vec = vector_new (db->dimension);
-	if (!query_vec.data) {
-		return NULL;
-	}
-	for (int i = 0; i < db->dimension; i++) {
-		query_vec.data[i] = query_data[i];
-	}
-	// query_vec is already normalized by compute_embedding ()
-	RVdbResultSet *rs = create_knn_result_set (k);
-	if (!rs) {
-		vector_free (&query_vec);
-		return NULL;
-	}
-	kd_search_knn_recursive (db->root, &query_vec, rs, 0, db->dimension);
-	/* Optional: sort the result set in ascending order of distance */
-	qsort (rs->results, rs->size, sizeof (RVdbResult), compare_knn_result);
-	vector_free (&query_vec);
-	return rs;
-}
-
-RVdbResultSet *r_vdb_query(RVdb *db, const char *text, int k) {
-	float *query_embedding = (float *)calloc (db->dimension, sizeof (float));
-	compute_embedding (db, text, query_embedding, db->dimension, false);
-	// No extra normalization is needed.
-	RVdbResultSet *res = r_vdb_query_embedding (db, query_embedding, k);
-	free (query_embedding);
-	return res;
 }

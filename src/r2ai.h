@@ -32,8 +32,6 @@
 #define R2AI_DEFAULT_MODEL "gpt-oss:20b"
 #define R2AI_DEFAULT_PROVIDER "ollama"
 
-#define R2AI_DEFAULT_VECTORS 16
-
 // HTTP configuration structure
 typedef struct {
 	int timeout;

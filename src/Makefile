@@ -67,6 +67,9 @@ OBJS+=query.o
 OBJS+=rawtools.o
 OBJS+=wizard.o
 
+# headers and included sources change object layouts: never link stale objects
+$(OBJS): $(wildcard *.h)
+
 all: $(OBJS) r2check
 	$(CC) -fPIC -shared -o r2ai$(DOTLIB) $(OBJS) $(CFLAGS) $(LDFLAGS)
 	$(AR) rcs libr2ai.a $(OBJS)
@@ -79,6 +82,11 @@ test-tool-roundtrip: $(OBJS)
 
 test-acp: all
 	python3 ../test/acp.py ./r2ai$(DOTEXE) ./r2ai$(DOTLIB)
+
+test-vdb: $(OBJS)
+	@fixture=$$(mktemp "$${TMPDIR:-/tmp}/r2ai-vdb.XXXXXX") || exit 1; \
+	trap 'rm -f "$$fixture"' EXIT; \
+	$(CC) $(CFLAGS) -UNDEBUG -o "$$fixture" ../test/vdb.c $(OBJS) $(LDFLAGS) -lm && "$$fixture"
 
 # Binary package for r2pm -bi: plugins/, bin/, man/ and prompts/ for this r2 version and platform
 # r2pm -H R2PM_* needs a recent r2pm; fall back to uname when missing
@@ -119,7 +127,6 @@ doc-install:
 	mkdir -p /tmp/embeds
 	cp ../doc/data/quotes.txt /tmp/embeds
 
-vdb.o: vdb_embed.inc.c
 
 fmt format indent:
 	clang-format-radare2 *.c http/*.c
@@ -162,4 +169,4 @@ r2check:
 clean:
 	rm -f *.o *.d
 
-.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test test-tool-roundtrip test-acp
+.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test test-tool-roundtrip test-acp test-vdb
