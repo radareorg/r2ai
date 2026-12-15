@@ -90,8 +90,7 @@ r2ai_lib = library('r2ai', srcs,
   pic: true,
 )
 
-executable('r2ai', 'main.c',
-  link_with: r2ai_lib,
+executable('r2ai', 'main.c', srcs,
   install: true,
   dependencies: common_deps,
 )
