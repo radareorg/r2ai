@@ -88,6 +88,8 @@ Query prompts automate repetitive analysis tasks by executing predefined radare2
 
 ## Configuration
 
+Use `r2ai -p acp` to connect a stdio ACP agent. See the [onboarding guide](../doc/onboard.md#use-an-acp-agent) for setup.
+
 These can be set with `r2ai -e <keyname>=<value>`
 
 | Setting name     | Description                                                                                    |
@@ -95,6 +97,8 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.api         | Name of the provider e.g `openai`. List possibilities with `r2ai -e r2ai.api=?`                |
 | r2ai.model       | Model name. List possibilities with `r2ai -e r2ai.model=?`                                     |
 | r2ai.baseurl     | Full API root for providers that support a custom URL. Include the scheme and the provider's path, such as `/v1`, `/v4`, or `/api`. r2ai appends the operation path, such as `/chat/completions`. Leave empty to use the provider default. |
+| r2ai.acp.command | Command and arguments for the ACP agent. Defaults to `pmai --acp`. |
+| r2ai.acp.timeout | Timeout in seconds for ACP session setup and for each prompt. Defaults to 300. |
 | r2ai.apitype | Use chat completions (default) or the native Ollama `generate` operation. |
 | r2ai.cacheck | Warn when chat requests are not append-only and may miss provider prompt-cache hits. |
 | r2ai.max_tokens  | Maximum output tokens or maximum total tokens. Check the appropriate limits for your model     |
@@ -123,7 +127,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 
 For native Ollama chat, set the API root to a URL ending in `/api`, such as `http://localhost:11434/api`.
 
-Use `r2ai -a <question>` to let the model inspect the live radare2 session. Set `r2ai.auto.query=true` to give bare questions the same access, including setups that previously used `r2ai.async=true` and `r2ai.auto.yolo=true` for this. `r2ai.async` controls background execution. `r2ai.auto.yolo` controls approval.
+With HTTP providers, use `r2ai -a <question>` to let the model inspect the live radare2 session. Set `r2ai.auto.query=true` to give bare questions the same access, including setups that previously used `r2ai.async=true` and `r2ai.auto.yolo=true` for this. `r2ai.async` controls background execution. `r2ai.auto.yolo` controls approval.
 
 With async and YOLO enabled, pending tools run when radare2 processes its command queue or when you poll with `r2ai -s` or `r2ai -sj`. Automatic approval requires YOLO both when the task was queued and when its tools are serviced. Use `r2ai -sa` to run through pending steps in one command. It returns when remaining tasks need approval. Use `r2ai -si` to review those calls.
 

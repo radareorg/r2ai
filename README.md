@@ -67,6 +67,8 @@ $ r2pm -Uci decai
 
 ## Using r2ai
 
+See the [onboarding guide](doc/onboard.md) to start with an ACP agent or a direct model connection.
+
 - Adds the **r2ai** command to the radare2 shell: `r2 -qc r2ai`
 - You can also run the wrapper in $PATH: `r2pm -r r2ai`
 
