@@ -67,12 +67,43 @@ above to `~/.config/r2ai/rc` or open it with `r2ai -E`.
 
 ## Use a model directly
 
-For an HTTP provider, select a provider and model. This example uses OpenAI
-with `OPENAI_API_KEY` already set in your shell.
+An HTTP provider needs three pieces: a provider, a model, and usually an API
+key. This example uses OpenAI with `OPENAI_API_KEY` already set in your shell.
 
 ```sh
 r2pm -r r2ai -p openai -m gpt-5-mini 'Say hello in one sentence.'
 ```
 
-Use `-b <url>` when your provider needs a custom API root. See the
-[configuration reference](../src/README.md#configuration) for provider options.
+Set the key with an environment variable named after the provider
+(`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `MISTRAL_API_KEY`, ...) or add one
+`PROVIDER=KEY` line to the keys file with `r2ai -K`.
+
+Add `-b <url>` when the provider needs a custom API root, such as a self-hosted
+or OpenAI-compatible gateway. The URL is the full root including the scheme and
+the provider path (`/v1`, `/v4`, `/api`); r2ai appends the operation path.
+
+```sh
+r2pm -r r2ai -p openai -b https://llm.example.com/v1 -m my-model 'Say hello.'
+```
+
+So the complete form is baseurl + apikey + model: `-b` picks the server, the
+provider key picks the credentials, and `-m` picks the model name that server
+expects. The same three values can be set once at the radare2 prompt, and they
+persist for the session:
+
+```text
+r2ai -e api=openai
+r2ai -e baseurl=https://llm.example.com/v1
+r2ai -e model=my-model
+```
+
+Put the `-p`, `-b` and `-m` lines in `~/.config/r2ai/rc` (`r2ai -E`) to keep them
+across sessions. See the [configuration reference](../src/README.md#configuration)
+for provider options.
+
+## Advanced setup
+
+Everyday use needs no more than the above. The rest lives in
+[advanced.md](advanced.md): customizing the assistant with a soul and identity
+file, running async conversations and tool loops, enabling the local vector
+database for document context, and YOLO and tool setups for automated runs.
