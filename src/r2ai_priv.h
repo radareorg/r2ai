@@ -16,6 +16,7 @@ typedef enum {
 
 typedef struct r2ai_acp_t R2AIACP;
 typedef bool (*R2AIACPCancel)(void *user);
+typedef char *(*R2AIACPCommand)(void *user, const char *args, ut64 deadline, bool *failed);
 
 static inline bool r2ai_is_acp(const char *provider) {
 	return provider && !strcmp (provider, "acp");
@@ -23,10 +24,12 @@ static inline bool r2ai_is_acp(const char *provider) {
 
 R_IPI void r2ai_acp_free(R2AIACP *acp);
 R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd,
-	const char *input, R2AIACPCancel cancel, void *user, char **error);
+	const char *input, R2AIACPCancel cancel, R2AIACPCommand command, void *user, char **error);
 R_IPI char *r2ai_acp_query(RCore *core, R2AIACP **session, const char *input, char **error);
-R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep);
+R_IPI char *r2ai_acp_auto(RCorePluginSession *cps, R2AIACP **session, const char *input, char **error);
+R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools);
 R_IPI char *r2ai_acp_auto_query(RCore *core, const char *query);
+R_IPI const R2AI_Tool *r2ai_r2cmd_tool(void);
 
 #define R2AI_OLLAMA_NATIVE_URL "http://localhost:11434/api"
 #define R2AI_GEMINI_DEFAULT_MODEL "gemini-3.5-flash-lite"

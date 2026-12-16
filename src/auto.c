@@ -405,7 +405,7 @@ R_IPI void cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 			r2ai_msgs_clear (r2ai_conversation_get (state));
 		}
 		char *query = r2ai_acp_auto_query (core, user_query);
-		char *answer = r2ai_acp_chat (cps, query, true);
+		char *answer = r2ai_acp_chat (cps, query, true, true);
 		r2ai_print_response (core, answer);
 		free (answer);
 		free (query);

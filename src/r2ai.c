@@ -209,10 +209,12 @@ static char *r2ai_apply_offsets(const char *text, RList *offsets, int width) {
 	return r_strbuf_drain (sb);
 }
 
-R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep) {
+R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools) {
 	R2AI_State *state = cps->data;
 	char *error = NULL;
-	char *answer = r2ai_acp_query (cps->core, keep? &state->acp: NULL, input, &error);
+	char *answer = tools
+		? r2ai_acp_auto (cps, &state->acp, input, &error)
+		: r2ai_acp_query (cps->core, keep? &state->acp: NULL, input, &error);
 	if (error) {
 		R_LOG_ERROR ("%s", error);
 		free (error);
@@ -234,7 +236,7 @@ static char *ask(RCorePluginSession *cps, const char *input, bool chat) {
 	RConfig *config = cps->core->config;
 	bool keep = chat && r_config_get_b (config, "r2ai.history");
 	if (r2ai_is_acp (r_config_get (config, "r2ai.api"))) {
-		return r2ai_acp_chat (cps, input, keep);
+		return r2ai_acp_chat (cps, input, keep, false);
 	}
 	RList *history = keep? r2ai_conversation_get (state): NULL;
 	char *err = NULL;
@@ -557,6 +559,10 @@ static bool cmd_r2ai_id(RCorePluginSession *cps, const char *input) {
 R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
+	if (state->acp_running_tool) {
+		R_LOG_ERROR ("Cannot invoke r2ai from an active ACP tool call");
+		return;
+	}
 	if (!*input || *input == '?' || r_str_startswith (input, "-h")) {
 		r2ai_cmd_help (core, help_msg_r2ai);
 	} else if (r_str_startswith (input, "-w")) {

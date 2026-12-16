@@ -40,6 +40,14 @@ s main
 r2ai -d Explain what this function does
 ```
 
+Use `r2ai -a` to let an ACP agent run commands in the open radare2 session.
+Codex (`codex-acp`) and Claude (`claude-agent-acp`) can use the `r2cmd` MCP
+tool for this. For example, `r2ai -a Use r2cmd to show the current seek address`
+reads the address in the session where you ran the query. Review or edit each
+command at the radare2 prompt. The existing `r2ai.auto.yolo` setting skips
+that confirmation. The first tool-enabled query starts a new ACP conversation
+if the current one was created without tools.
+
 Use `r2ai -r` for a chat. To keep context across ordinary r2ai queries, set
 `r2ai -e history=true`. Start a fresh conversation with `r2ai -R` at the
 radare2 prompt or `/reset` inside `r2ai -r`.
@@ -57,10 +65,11 @@ Use `r2ai -sa` to wait and `r2ai -sqq` to print the reply. Continue a completed
 ACP task with `r2ai -sc <id> <base64-query>`, using the new task ID for the next
 follow-up. The agent retains the conversation between turns.
 
-Configure tool permissions in the agent. r2ai declines requests for client-side
-approval in ACP mode. For example, configure any MCP tools you want in your
-agent's settings. `r2ai -a` includes the current binary's metadata, and the
-agent uses its own tools for any further inspection.
+Background `r2cmd` calls use the async tool approval flow. Use `r2ai -si` to
+review the pending command, or `r2ai -sy <id>` and `r2ai -sn <id>` to approve
+or decline it. Set `r2ai.async.r2cmd=true` to offer the tool for ordinary
+background queries as well. Agents must advertise MCP over HTTP to receive the
+tool. Configure other agent tools and their permissions in the agent.
 
 To save the provider and agent command, add the two configuration lines from
 above to `~/.config/r2ai/rc` or open it with `r2ai -E`.

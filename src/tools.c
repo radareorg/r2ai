@@ -47,6 +47,10 @@ static R2AI_Tool r2cmd_tool = {
 		"}"
 };
 
+R_IPI const R2AI_Tool *r2ai_r2cmd_tool(void) {
+	return &r2cmd_tool;
+}
+
 static R2AI_Tool qjs_tool = {
 	.name = "execute_js",
 	.description = "Run JavaScript when an inspection needs scripting. Use r2cmd for direct commands. "

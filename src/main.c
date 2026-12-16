@@ -88,7 +88,7 @@ static void r2ai_repl(RCorePluginSession *cps, const char *provider, const char 
 		} else if (input[0] == '-') {
 			cmd_r2ai (cps, input);
 		} else if (acp) {
-			char *answer = r2ai_acp_chat (cps, input, true);
+			char *answer = r2ai_acp_chat (cps, input, true, false);
 			r2ai_print_response (core, answer);
 			free (answer);
 			r_cons_flush (core->cons);

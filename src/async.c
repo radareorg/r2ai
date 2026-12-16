@@ -8,6 +8,8 @@
 #include <limits.h>
 #include <r_th.h>
 
+#define TOOL_DECLINED "<user declined to run tool>"
+
 static const char *state_name(R2AITaskState s) {
 	switch (s) {
 	case R2AI_TASK_PENDING: return "pending";
@@ -196,6 +198,8 @@ static bool cancel_acp(void *user) {
 	return cancelled (user);
 }
 
+static char *run_acp_command(void *user, const char *args, ut64 deadline, bool *failed);
+
 static RThreadFunctionRet run_acp_task(R2AITask *t) {
 	if (cancelled (t)) {
 		return finish (t, R2AI_TASK_CANCELLED, NULL);
@@ -209,7 +213,7 @@ static RThreadFunctionRet run_acp_task(R2AITask *t) {
 	const R2AI_Message *message = r_list_last (t->messages);
 	char *error = NULL;
 	char *answer = r2ai_acp_prompt (t->llm_core->config, &t->acp, t->acp_cwd, message? message->content: NULL,
-		cancel_acp, t, &error);
+		cancel_acp, r_list_empty (t->tools)? NULL: run_acp_command, t, &error);
 	if (cancelled (t)) {
 		free (answer);
 		free (error);
@@ -288,17 +292,7 @@ static void parse_text_tool_call(R2AITask *t, R2AI_Message *message) {
 	free (payload);
 }
 
-// Publish the tool call and wait for its result or cancellation.
-static bool wait_tool(R2AITask *t, const R2AI_ToolCall *tc) {
-	if (!r2ai_tool_find (t->tools, tc->name)) {
-		R2AI_Message msg = {
-			.role = "tool",
-			.tool_call_id = (char *)tc->id,
-			.content = "<tool is unavailable for this task>",
-		};
-		r2ai_msgs_add (t->messages, &msg);
-		return true;
-	}
+static bool publish_tool(R2AITask *t, const R2AI_ToolCall *tc) {
 	bool frontend = r2ai_tool_find (t->frontend_tools, tc->name);
 	task_lock (t);
 	if (t->cancel_req) {
@@ -319,6 +313,51 @@ static bool wait_tool(R2AITask *t, const R2AI_ToolCall *tc) {
 	if (!frontend && !t->sandboxed && r_config_get_b (config, "scr.interactive")
 			&& r_config_get_b (config, "r2ai.auto.yolo")) {
 		r_core_cmd_queue (t->cps->core, "r2ai -sA");
+	}
+	return true;
+}
+
+static char *run_acp_command(void *user, const char *args, ut64 deadline, bool *failed) {
+	R2AITask *t = user;
+	R2AI_ToolCall tc = { .name = "r2cmd", .arguments = (char *)args, .id = "mcp" };
+	if (!publish_tool (t, &tc)) {
+		return NULL;
+	}
+	for (;;) {
+		task_lock (t);
+		if (t->cancel_req || r_time_now_mono () >= deadline) {
+			pending_clear (t);
+			R_FREE (t->tool_result);
+			t->state = R2AI_TASK_RUNNING;
+			task_unlock (t);
+			return NULL;
+		}
+		if (t->state == R2AI_TASK_RUNNING) {
+			char *output = t->tool_result;
+			t->tool_result = NULL;
+			pending_clear (t);
+			task_unlock (t);
+			*failed = !output || !strcmp (output, TOOL_DECLINED);
+			return output;
+		}
+		task_unlock (t);
+		r_sys_usleep (20000);
+	}
+}
+
+// Publish the tool call and wait for its result or cancellation.
+static bool wait_tool(R2AITask *t, const R2AI_ToolCall *tc) {
+	if (!r2ai_tool_find (t->tools, tc->name)) {
+		R2AI_Message msg = {
+			.role = "tool",
+			.tool_call_id = (char *)tc->id,
+			.content = "<tool is unavailable for this task>",
+		};
+		r2ai_msgs_add (t->messages, &msg);
+		return true;
+	}
+	if (!publish_tool (t, tc)) {
+		return false;
 	}
 	r_th_sem_wait (t->gate);
 
@@ -482,6 +521,10 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->created = time (NULL);
 	if (acp) {
 		t->acp_cwd = r_sys_getdir ();
+		if (auto_mode || command_tool) {
+			t->tools = r_list_new ();
+			r_list_append (t->tools, (void *)r2ai_r2cmd_tool ());
+		}
 		return t;
 	}
 	// resolve the system prompt here, workers must not read the config
@@ -734,7 +777,9 @@ static R2AITask *find_task_locked(R2AITaskQueue *q, int id) {
 static void resume_tool_locked(R2AITask *t, char *output) {
 	t->tool_result = output;
 	t->state = R2AI_TASK_RUNNING;
-	r_th_sem_post (t->gate);
+	if (!r2ai_is_acp (t->provider)) {
+		r_th_sem_post (t->gate);
+	}
 }
 
 typedef enum {
@@ -753,7 +798,9 @@ static bool answer_wait_approve(RCorePluginSession *cps, int id, ut64 sequence, 
 		return false;
 	}
 	task_lock (t);
-	if (t->state != R2AI_TASK_WAIT_APPROVE || t->tool_sequence != sequence) {
+	if (t->state != R2AI_TASK_WAIT_APPROVE || t->tool_sequence != sequence
+			|| (r2ai_is_acp (t->provider) && (t->submit_config != core->config
+				|| t->sandboxed != r_sandbox_enable (false)))) {
 		task_unlock (t);
 		queue_unlock (q);
 		return false;
@@ -782,7 +829,7 @@ static bool answer_wait_approve(RCorePluginSession *cps, int id, ut64 sequence, 
 			r_cons_printf (core->cons, Color_GREEN "tool result:" Color_RESET " %s\n", tool_output);
 		}
 	} else {
-		tool_output = strdup ("<user declined to run tool>");
+		tool_output = strdup (TOOL_DECLINED);
 		if (interactive) {
 			r_cons_printf (core->cons, "declined.\n");
 		}
@@ -793,6 +840,12 @@ static bool answer_wait_approve(RCorePluginSession *cps, int id, ut64 sequence, 
 	t = find_task_locked (q, id);
 	if (t) {
 		task_lock (t);
+		if (t->state != R2AI_TASK_RUN_TOOL || t->tool_sequence != sequence) {
+			task_unlock (t);
+			t = NULL;
+		}
+	}
+	if (t) {
 		if (approve) {
 			r_strbuf_appendf (t->output, "\nTool result (%s):\n%s\n", tool_name? tool_name: "?", tool_output);
 		} else if (!interactive) {

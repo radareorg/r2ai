@@ -5,10 +5,12 @@
 #if R2__UNIX__ && !defined(__wasi__)
 #include <errno.h>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #if __APPLE__
@@ -26,6 +28,10 @@ struct r2ai_acp_t {
 	char *command;
 	char *cwd;
 	char *session_id;
+	RSocket *mcp;
+	char *mcp_auth;
+	int mcp_port;
+	bool tools_requested;
 	RStrBuf line;
 	char buffer[8192];
 	size_t start;
@@ -35,6 +41,7 @@ struct r2ai_acp_t {
 typedef struct {
 	ut64 deadline;
 	R2AIACPCancel cancel;
+	R2AIACPCommand command;
 	void *user;
 	bool cancelling;
 } ACPWait;
@@ -44,6 +51,10 @@ R_IPI void r2ai_acp_free(R2AIACP *acp) {
 		return;
 	}
 	close (acp->fd);
+	if (acp->mcp) {
+		r_socket_free (acp->mcp);
+	}
+	free (acp->mcp_auth);
 	kill (-acp->pid, SIGTERM);
 	int i;
 	for (i = 0; i < 10; i++) {
@@ -163,17 +174,25 @@ static R2AIACP *acp_start(const char *command, const char *cwd, char **error) {
 	return acp;
 }
 
+static void mcp_request(R2AIACP *acp, const ACPWait *wait);
+
 static bool wait_io(R2AIACP *acp, short events, const ACPWait *wait) {
-	struct pollfd fd = { .fd = acp->fd, .events = events };
+	struct pollfd fds[] = {
+		{ .fd = acp->fd, .events = events },
+		{ .fd = events == POLLIN && acp->mcp? acp->mcp->fd: -1, .events = POLLIN },
+	};
 	for (;;) {
 		ut64 now = r_time_now_mono ();
 		if (now >= wait->deadline || (wait->cancel && wait->cancel (wait->user))) {
 			return false;
 		}
 		int ms = (int)R_MIN (100, (wait->deadline - now + 999) / 1000);
-		int n = poll (&fd, 1, ms);
-		if (n > 0) {
+		int n = poll (fds, R_ARRAY_SIZE (fds), ms);
+		if (n > 0 && fds[0].revents) {
 			return true;
+		}
+		if (n > 0 && (fds[1].revents & POLLIN)) {
+			mcp_request (acp, wait);
 		}
 		if (n < 0 && errno != EINTR) {
 			return false;
@@ -258,43 +277,212 @@ static bool acp_in_session(const R2AIACP *acp, const RJson *params) {
 	return acp->session_id && !strcmp (acp->session_id, r_str_get (acp_str (params, "sessionId")));
 }
 
-static bool answer_agent(R2AIACP *acp, const RJson *id, const char *method, const RJson *params, const ACPWait *wait) {
-	bool permission = !strcmp (method, "session/request_permission") && acp_in_session (acp, params);
-	const char *decline = NULL;
-	const RJson *options = acp_get (params, "options");
-	if (permission && options && options->type == R_JSON_ARRAY && !wait->cancelling) {
-		const RJson *option;
-		for (option = options->children.first; option; option = option->next) {
-			if (!strcmp (r_str_get (acp_str (option, "kind")), "reject_once")) {
-				decline = acp_str (option, "optionId");
-				break;
-			}
-		}
-	}
+static PJ *rpc_response(const RJson *id) {
 	PJ *pj = pj_new ();
 	pj_o (pj);
 	pj_ks (pj, "jsonrpc", "2.0");
-	if (id->type == R_JSON_STRING) {
+	if (id && id->type == R_JSON_STRING) {
 		pj_ks (pj, "id", id->str_value);
-	} else if (id->type == R_JSON_INTEGER) {
+	} else if (id && id->type == R_JSON_INTEGER) {
 		pj_kN (pj, "id", id->num.s_value);
 	} else {
 		pj_knull (pj, "id");
 	}
-	if (permission && (wait->cancelling || R_STR_ISNOTEMPTY (decline))) {
+	return pj;
+}
+
+static void rpc_error(PJ *pj, int code, const char *message) {
+	pj_ko (pj, "error");
+	pj_ki (pj, "code", code);
+	pj_ks (pj, "message", message);
+	pj_end (pj);
+}
+
+static void mcp_call(PJ *pj, const RJson *params, const ACPWait *wait) {
+	const RJson *args = acp_get (params, "arguments");
+	if (strcmp (r_str_get (acp_str (params, "name")), "r2cmd")
+			|| R_STR_ISEMPTY (acp_str (args, "command"))) {
+		rpc_error (pj, -32602, "Expected r2cmd with a nonempty command");
+		return;
+	}
+	bool failed = true;
+	char *output = NULL;
+	if (wait->command && !r_sandbox_enable (false) && r_time_now_mono () < wait->deadline
+			&& (!wait->cancel || !wait->cancel (wait->user))) {
+		char *json = r_json_to_string (args);
+		output = wait->command (wait->user, json, wait->deadline, &failed);
+		free (json);
+	}
+	pj_ko (pj, "result");
+	pj_kb (pj, "isError", failed);
+	pj_ka (pj, "content");
+	pj_o (pj);
+	pj_ks (pj, "type", "text");
+	pj_ks (pj, "text", output? output: "r2cmd is unavailable for this turn");
+	pj_end (pj);
+	pj_end (pj);
+	pj_end (pj);
+	free (output);
+}
+
+static void mcp_reply(PJ *pj, const char *method, const RJson *params, const ACPWait *wait) {
+	if (!strcmp (method, "initialize")) {
+		const char *version = r_str_get (acp_str (params, "protocolVersion"));
+		if (strcmp (version, "2025-03-26") && strcmp (version, "2025-06-18")) {
+			version = "2025-11-25";
+		}
+		pj_ko (pj, "result");
+		pj_ks (pj, "protocolVersion", version);
+		pj_ko (pj, "capabilities");
+		pj_ko (pj, "tools");
+		pj_end (pj);
+		pj_end (pj);
+		pj_ko (pj, "serverInfo");
+		pj_ks (pj, "name", "r2ai");
+		pj_ks (pj, "version", R2AI_VERSION);
+		pj_end (pj);
+		pj_end (pj);
+	} else if (!strcmp (method, "tools/list")) {
+		const R2AI_Tool *tool = r2ai_r2cmd_tool ();
+		pj_ko (pj, "result");
+		pj_ka (pj, "tools");
+		pj_o (pj);
+		pj_ks (pj, "name", tool->name);
+		pj_ks (pj, "description", tool->description);
+		pj_k (pj, "inputSchema");
+		pj_j (pj, tool->parameters);
+		pj_end (pj);
+		pj_end (pj);
+		pj_end (pj);
+	} else if (!strcmp (method, "tools/call")) {
+		mcp_call (pj, params, wait);
+	} else if (!strcmp (method, "ping")) {
+		pj_ko (pj, "result");
+		pj_end (pj);
+	} else {
+		rpc_error (pj, -32601, "Unsupported MCP method");
+	}
+}
+
+static void mcp_request(R2AIACP *acp, const ACPWait *wait) {
+	RSocketHTTPOptions options = { .timeout = 1 };
+	RSocketHTTPRequest *req = r_socket_http_accept (acp->mcp, &options);
+	if (!req) {
+		return;
+	}
+	const struct timeval timeout = { .tv_sec = 1 };
+	setsockopt (req->s->fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof (timeout));
+	fcntl (req->s->fd, F_SETFD, FD_CLOEXEC);
+	const char *auth = r_str_get (r_socket_http_header (req, "Authorization"));
+	const size_t auth_len = strlen (acp->mcp_auth);
+	volatile ut8 mismatch = 0;
+	if (strlen (auth) == auth_len) {
+		size_t i;
+		for (i = 0; i < auth_len; i++) {
+			mismatch |= (ut8)auth[i] ^ (ut8)acp->mcp_auth[i];
+		}
+	} else {
+		mismatch = 1;
+	}
+	if (strcmp (r_str_get (req->path), "/mcp")) {
+		r_socket_http_response (req, 404, NULL, 0, NULL);
+	} else if (mismatch || r_socket_http_header (req, "Origin")) {
+		r_socket_http_response (req, 403, NULL, 0, NULL);
+	} else if (strcmp (r_str_get (req->method), "POST")) {
+		r_socket_http_response (req, 405, NULL, 0, "Allow: POST\r\n");
+	} else {
+		RJson *msg = req->data? r_json_parse ((char *)req->data): NULL;
+		const RJson *id = acp_get (msg, "id");
+		const char *method = acp_str (msg, "method");
+		if (!method || strcmp (r_str_get (acp_str (msg, "jsonrpc")), "2.0")) {
+			r_socket_http_response (req, 400, NULL, 0, NULL);
+		} else if (!id) {
+			r_socket_http_response (req, 202, NULL, 0, NULL);
+		} else if (id->type != R_JSON_STRING && id->type != R_JSON_INTEGER) {
+			r_socket_http_response (req, 400, NULL, 0, NULL);
+		} else {
+			PJ *pj = rpc_response (id);
+			mcp_reply (pj, method, acp_get (msg, "params"), wait);
+			pj_end (pj);
+			r_socket_http_response (req, 200, pj_string (pj), 0, "Content-Type: application/json\r\n");
+			pj_free (pj);
+		}
+		r_json_free (msg);
+	}
+	r_socket_http_free (req);
+}
+
+static bool mcp_start(R2AIACP *acp) {
+	ut8 random[32];
+	FILE *entropy = fopen ("/dev/urandom", "rb");
+	if (!entropy) {
+		return false;
+	}
+	size_t len = fread (random, 1, sizeof (random), entropy);
+	fclose (entropy);
+	if (len != sizeof (random)) {
+		return false;
+	}
+	char token[2 * sizeof (random) + 1];
+	r_hex_bin2str (random, len, token);
+	acp->mcp_auth = r_str_newf ("Bearer %s", token);
+	if (!acp->mcp_auth) {
+		return false;
+	}
+	int type = SOCK_STREAM;
+#ifdef SOCK_CLOEXEC
+	type |= SOCK_CLOEXEC;
+#endif
+	int fd = socket (AF_INET, type, 0);
+	if (fd < 0) {
+		return false;
+	}
+	struct sockaddr_in addr = { .sin_family = AF_INET, .sin_addr.s_addr = htonl (INADDR_LOOPBACK) };
+	socklen_t size = sizeof (addr);
+	if (fcntl (fd, F_SETFD, FD_CLOEXEC) < 0 || fcntl (fd, F_SETFL, O_NONBLOCK) < 0
+			|| bind (fd, (struct sockaddr *)&addr, size) < 0 || listen (fd, 8) < 0
+			|| getsockname (fd, (struct sockaddr *)&addr, &size) < 0) {
+		close (fd);
+		return false;
+	}
+	acp->mcp = r_socket_new_from_fd (fd);
+	if (!acp->mcp) {
+		close (fd);
+		return false;
+	}
+	acp->mcp_port = ntohs (addr.sin_port);
+	return true;
+}
+
+static bool answer_agent(R2AIACP *acp, const RJson *id, const char *method, const RJson *params, const ACPWait *wait) {
+	bool permission = !strcmp (method, "session/request_permission") && acp_in_session (acp, params);
+	const RJson *call = acp_get (params, "toolCall");
+	/* The MCP endpoint applies r2ai's own approval before any command runs. */
+	bool local_tool = acp->mcp && wait->command
+		&& !strcmp (r_str_get (acp_str (call, "name")), "mcp__r2ai__r2cmd");
+	const char *selected = NULL;
+	const RJson *options = acp_get (params, "options");
+	if (permission && options && options->type == R_JSON_ARRAY && !wait->cancelling) {
+		const RJson *option;
+		for (option = options->children.first; option; option = option->next) {
+			if (!strcmp (r_str_get (acp_str (option, "kind")), local_tool? "allow_once": "reject_once")) {
+				selected = acp_str (option, "optionId");
+				break;
+			}
+		}
+	}
+	PJ *pj = rpc_response (id);
+	if (permission && (wait->cancelling || R_STR_ISNOTEMPTY (selected))) {
 		pj_ko (pj, "result");
 		pj_ko (pj, "outcome");
 		pj_ks (pj, "outcome", wait->cancelling? "cancelled": "selected");
 		if (!wait->cancelling) {
-			pj_ks (pj, "optionId", decline);
+			pj_ks (pj, "optionId", selected);
 		}
 		pj_end (pj);
 		pj_end (pj);
 	} else {
-		pj_ko (pj, "error");
-		pj_ki (pj, "code", permission? -32602: -32601);
-		pj_ks (pj, "message", permission? "Client permission denied": "Unsupported client method");
-		pj_end (pj);
+		rpc_error (pj, permission? -32602: -32601, permission? "Client permission denied": "Unsupported client method");
 	}
 	pj_end (pj);
 	return send_json (acp, pj, wait);
@@ -385,7 +573,11 @@ static bool acp_initialize(R2AIACP *acp, ACPWait wait, char **error) {
 	if (!reply) {
 		return false;
 	}
-	const RJson *version = acp_get (acp_get (reply, "result"), "protocolVersion");
+	const RJson *result = acp_get (reply, "result");
+	const RJson *version = acp_get (result, "protocolVersion");
+	const RJson *caps = acp_get (acp_get (result, "agentCapabilities"), "mcpCapabilities");
+	const RJson *http = acp_get (caps, "http");
+	bool http_supported = http && http->type == R_JSON_BOOLEAN && http->num.u_value;
 	bool supported = version && version->type == R_JSON_INTEGER && version->num.u_value == 1;
 	r_json_free (reply);
 	if (!supported) {
@@ -395,6 +587,26 @@ static bool acp_initialize(R2AIACP *acp, ACPWait wait, char **error) {
 	pj = rpc_message ("session/new", ++acp->next_id);
 	pj_ks (pj, "cwd", acp->cwd);
 	pj_ka (pj, "mcpServers");
+	if (acp->tools_requested && http_supported) {
+		if (!mcp_start (acp)) {
+			*error = strdup ("Cannot start the ACP r2cmd MCP server on loopback");
+			pj_free (pj);
+			return false;
+		}
+		char *url = r_str_newf ("http://127.0.0.1:%d/mcp", acp->mcp_port);
+		pj_o (pj);
+		pj_ks (pj, "name", "r2ai");
+		pj_ks (pj, "type", "http");
+		pj_ks (pj, "url", url);
+		pj_ka (pj, "headers");
+		pj_o (pj);
+		pj_ks (pj, "name", "Authorization");
+		pj_ks (pj, "value", acp->mcp_auth);
+		pj_end (pj);
+		pj_end (pj);
+		pj_end (pj);
+		free (url);
+	}
 	pj_end (pj);
 	reply = exchange (acp, pj, "session/new", NULL, wait, error);
 	if (!reply) {
@@ -409,7 +621,8 @@ static bool acp_initialize(R2AIACP *acp, ACPWait wait, char **error) {
 	return true;
 }
 
-R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd, const char *input, R2AIACPCancel cancel, void *user, char **error) {
+R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd, const char *input,
+		R2AIACPCancel cancel, R2AIACPCommand run_command, void *user, char **error) {
 	const char *command = r_str_get (r_config_get (config, "r2ai.acp.command"));
 	if (r_sandbox_enable (false)) {
 		*error = strdup ("ACP agent execution is unavailable in the radare2 sandbox");
@@ -420,7 +633,8 @@ R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd,
 		return NULL;
 	}
 	R2AIACP *acp = *session;
-	if (acp && (strcmp (command, acp->command) || strcmp (cwd, acp->cwd))) {
+	if (acp && (strcmp (command, acp->command) || strcmp (cwd, acp->cwd)
+			|| (run_command && !acp->tools_requested))) {
 		r2ai_acp_free (acp);
 		acp = *session = NULL;
 	}
@@ -431,17 +645,25 @@ R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd,
 		if (!acp) {
 			return NULL;
 		}
+		acp->tools_requested = run_command != NULL;
 		if (!acp_initialize (acp, wait, error)) {
 			goto fail;
 		}
 	}
 	wait.deadline = r_time_now_mono () + timeout;
+	wait.command = run_command;
 	PJ *pj = rpc_message ("session/prompt", ++acp->next_id);
 	pj_ks (pj, "sessionId", acp->session_id);
 	pj_ka (pj, "prompt");
 	pj_o (pj);
 	pj_ks (pj, "type", "text");
-	pj_ks (pj, "text", input);
+	if (acp->mcp && run_command) {
+		char *prompt = r_str_newf ("Use the r2ai r2cmd tool for commands in the current radare2 session.\n\n%s", input);
+		pj_ks (pj, "text", prompt);
+		free (prompt);
+	} else {
+		pj_ks (pj, "text", input);
+	}
 	pj_end (pj);
 	pj_end (pj);
 	RStrBuf *answer = r_strbuf_new (NULL);
@@ -470,7 +692,9 @@ fail:
 R_IPI void r2ai_acp_free(R2AIACP *acp R_UNUSED) {
 }
 
-R_IPI char *r2ai_acp_prompt(RConfig *config R_UNUSED, R2AIACP **session R_UNUSED, const char *cwd R_UNUSED, const char *input R_UNUSED, R2AIACPCancel cancel R_UNUSED, void *user R_UNUSED, char **error) {
+R_IPI char *r2ai_acp_prompt(RConfig *config R_UNUSED, R2AIACP **session R_UNUSED, const char *cwd R_UNUSED,
+		const char *input R_UNUSED, R2AIACPCancel cancel R_UNUSED, R2AIACPCommand command R_UNUSED,
+		void *user R_UNUSED, char **error) {
 	*error = strdup ("The ACP provider requires a Unix host");
 	return NULL;
 }
@@ -484,9 +708,41 @@ R_IPI char *r2ai_acp_query(RCore *core, R2AIACP **session, const char *input, ch
 	R2AIACP *one_shot = NULL;
 	char *cwd = r_sys_getdir ();
 	r_cons_break_push (core->cons, NULL, NULL);
-	char *answer = r2ai_acp_prompt (core->config, session? session: &one_shot, cwd, input, console_interrupted, core->cons, error);
+	char *answer = r2ai_acp_prompt (core->config, session? session: &one_shot, cwd, input, console_interrupted, NULL, core->cons, error);
 	r_cons_break_pop (core->cons);
 	r2ai_acp_free (one_shot);
+	free (cwd);
+	return answer;
+}
+
+static bool auto_interrupted(void *user) {
+	RCorePluginSession *cps = user;
+	return console_interrupted (cps->core->cons);
+}
+
+static char *run_r2cmd(void *user, const char *args, ut64 deadline R_UNUSED, bool *failed) {
+	RCorePluginSession *cps = user;
+	R2AI_State *state = cps->data;
+	state->acp_running_tool = true;
+	R2AI_ToolResult result = execute_tool (cps, "r2cmd", args);
+	state->acp_running_tool = false;
+	*failed = !result.edited_command;
+	char *output = result.output;
+	result.output = NULL;
+	r2ai_tool_result_fini (&result);
+	if (!strcmp (r_str_get (output), "R2AI_SIGINT")) {
+		free (output);
+		return strdup ("The user declined to run the radare2 command");
+	}
+	return output;
+}
+
+R_IPI char *r2ai_acp_auto(RCorePluginSession *cps, R2AIACP **session, const char *input, char **error) {
+	RCore *core = cps->core;
+	char *cwd = r_sys_getdir ();
+	r_cons_break_push (core->cons, NULL, NULL);
+	char *answer = r2ai_acp_prompt (core->config, session, cwd, input, auto_interrupted, run_r2cmd, cps, error);
+	r_cons_break_pop (core->cons);
 	free (cwd);
 	return answer;
 }
