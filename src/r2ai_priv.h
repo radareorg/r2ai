@@ -58,7 +58,7 @@ typedef struct r2ai_task_t {
 	R2AITaskKind kind;
 	R2AITaskState state;
 	char *title;
-	char *query;
+	char *offset_source;
 	char *system_prompt;
 	char *model;
 	char *provider;
@@ -99,10 +99,9 @@ typedef struct r2ai_task_queue_t {
 
 R_IPI void r2ai_async_init(R2AI_State *state);
 R_IPI void r2ai_async_fini(R2AI_State *state);
-R_IPI int r2ai_async_query(RCorePluginSession *cps,
-	const char *title, const char *query, const char *sysp);
-R_IPI int r2ai_async_auto(RCorePluginSession *cps,
-	const char *title, const char *query, const char *sysp);
+R_IPI char *r2ai_apply_offsets(const char *source, const char *answer);
+R_IPI int r2ai_async_query(RCorePluginSession *cps, const char *title, const char *query, bool offsets);
+R_IPI int r2ai_async_auto(RCorePluginSession *cps, const char *title, const char *query);
 R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input);
 R_IPI RList *r2ai_frontend_tools_parse(const char *value);
 R_IPI const R2AI_Tool *r2ai_tool_find(const RList *tools, const char *name);

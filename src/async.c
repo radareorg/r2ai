@@ -110,7 +110,7 @@ static void task_free(R2AITask *t) {
 	free (t->worker_state.vertex_token);
 	free (t->worker_state.cache_prefix);
 	free (t->title);
-	free (t->query);
+	free (t->offset_source);
 	free (t->system_prompt);
 	free (t->model);
 	free (t->provider);
@@ -189,10 +189,17 @@ static void record_message(R2AITask *t, const R2AI_Message *m) {
 	if (m->reasoning_content) {
 		task_append_outputf (t, "<thinking>\n%s\n</thinking>\n", m->reasoning_content);
 	}
-	if (m->content) {
-		task_append_outputf (t, "%s\n", m->content);
+	R2AI_Message reply = *m;
+	char *mapped = NULL;
+	if (t->offset_source && m->content && r_list_empty (m->tool_calls)) {
+		mapped = r2ai_apply_offsets (t->offset_source, m->content);
+		reply.content = mapped;
 	}
-	r2ai_msgs_add (t->messages, m);
+	if (reply.content) {
+		task_append_outputf (t, "%s\n", reply.content);
+	}
+	r2ai_msgs_add (t->messages, &reply);
+	free (mapped);
 }
 
 static bool cancel_acp(void *user) {
@@ -482,7 +489,7 @@ R_IPI void r2ai_async_fini(R2AI_State *state) {
 	state->async = NULL;
 }
 
-static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *system_prompt, RList *history) {
+static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, bool offsets, RList *history) {
 	RCore *core = cps->core;
 	R2AITask *t = R_NEW0 (R2AITask);
 	const bool auto_mode = kind == R2AI_TASK_AUTO;
@@ -512,7 +519,7 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->kind = kind;
 	t->state = R2AI_TASK_PENDING;
 	t->title = strdup (title? title: "");
-	t->query = strdup (query? query: "");
+	t->offset_source = offsets? strdup (query): NULL;
 	t->lock = r_th_lock_new (false);
 	t->gate = r_th_sem_new (0);
 	t->output = r_strbuf_new (NULL);
@@ -526,11 +533,11 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 		return t;
 	}
 	// resolve the system prompt here, workers must not read the config
-	if (R_STR_ISEMPTY (system_prompt) && auto_mode) {
+	if (auto_mode) {
 		t->system_prompt = r2ai_auto_system_prompt (cps);
 	} else {
-		const char *base = r2ai_system_prompt (core, system_prompt);
-		t->system_prompt = command_tool && !auto_mode
+		const char *base = r2ai_system_prompt (core, NULL);
+		t->system_prompt = command_tool
 			? r_str_newf ("%s\n\nUse r2cmd for requested radare2 commands when no other tool covers them. "
 				"For changes to the current session, apply the requested change with an available tool and verify the result.",
 				r_str_get (base))
@@ -577,8 +584,8 @@ static int queue_register(R2AITaskQueue *q, R2AITask *t) {
 	return t->id;
 }
 
-static int submit(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, const char *sysp, RList *history, R2AIACP *acp) {
-	R2AITask *t = task_new (cps, kind, title, query, sysp, history);
+static int submit(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, bool offsets, RList *history, R2AIACP *acp) {
+	R2AITask *t = task_new (cps, kind, title, query, offsets, history);
 	t->acp = acp;
 	int id = queue_register (queue (cps), t);
 	t->thread = r_th_new (worker_task, t, 0);
@@ -591,18 +598,12 @@ static int submit(RCorePluginSession *cps, R2AITaskKind kind, const char *title,
 	return id;
 }
 
-R_IPI int r2ai_async_query(RCorePluginSession *cps,
-	const char *title,
-	const char *query,
-	const char *sysp) {
-	return submit (cps, R2AI_TASK_QUERY, title, query, sysp, NULL, NULL);
+R_IPI int r2ai_async_query(RCorePluginSession *cps, const char *title, const char *query, bool offsets) {
+	return submit (cps, R2AI_TASK_QUERY, title, query, offsets, NULL, NULL);
 }
 
-R_IPI int r2ai_async_auto(RCorePluginSession *cps,
-	const char *title,
-	const char *query,
-	const char *sysp) {
-	return submit (cps, R2AI_TASK_AUTO, title, query, sysp, NULL, NULL);
+R_IPI int r2ai_async_auto(RCorePluginSession *cps, const char *title, const char *query) {
+	return submit (cps, R2AI_TASK_AUTO, title, query, false, NULL, NULL);
 }
 
 static void drop_task_locked(R2AITaskQueue *q, R2AITask *t);
@@ -1031,7 +1032,7 @@ static void continue_query(RCorePluginSession *cps, const char *args) {
 	task_unlock (t);
 	queue_unlock (queue (cps));
 	if (history || acp) {
-		submit (cps, kind, query, query, NULL, history, acp);
+		submit (cps, kind, query, query, false, history, acp);
 	} else {
 		r_cons_printf (core->cons, "Cannot continue task %d with the current session and provider settings\n", (int)id);
 	}

@@ -140,72 +140,73 @@ static char *r2ai_offset_cmd(const char *cmd) {
 	return trimmed;
 }
 
-static void r2ai_collect_offsets(RList *offsets, const char *text, int *width) {
-	const char *p = text;
-	while (p && *p) {
-		const char *line = r_str_trim_head_ro (p);
-		if (r_str_startswith (line, "0x")) {
-			const char *q = line + 2;
-			while (IS_HEXCHAR (*q)) {
-				q++;
-			}
-			if (q > line + 2) {
-				int len = q - line;
-				r_list_append (offsets, r_str_ndup (line, len));
-				if (len > *width) {
-					*width = len;
-				}
-			}
-		}
-		p = strchr (p, '\n');
-		if (p) {
-			p++;
-		}
-	}
-}
-
-static const char *r2ai_next_offset(RListIter **iter) {
-	if (!iter || !*iter) {
+// Split an address from a source line or an explicit "0x... | code" reply.
+static char *split_offset(char *line, bool require_bar) {
+	if (!r_str_startswith (line, "0x")) {
 		return NULL;
 	}
-	const char *addr = (*iter)->data;
-	*iter = (*iter)->n;
-	return addr;
+	char *end = line + 2;
+	while (IS_HEXCHAR (*end)) {
+		end++;
+	}
+	if (end == line + 2 || !IS_WHITESPACE (*end)) {
+		return NULL;
+	}
+	char *code = (char *)r_str_trim_head_ro (end);
+	if (*code == '|') {
+		code++;
+		if (*code == ' ') {
+			code++;
+		}
+	} else if (require_bar) {
+		return NULL;
+	}
+	*end = 0;
+	return code;
 }
 
-static bool r2ai_line_has_statement(const char *line) {
-	const char *trimmed = r_str_trim_head_ro (line);
-	if (R_STR_ISEMPTY (trimmed)) {
-		return false;
-	}
-	if (!strcmp (trimmed, "{") || !strcmp (trimmed, "}") || !strcmp (trimmed, "};")) {
-		return false;
-	}
-	if (*trimmed == '#') {
-		return false;
-	}
-	return true;
-}
-
-static char *r2ai_apply_offsets(const char *text, RList *offsets, int width) {
-	if (R_STR_ISEMPTY (text) || !offsets || r_list_empty (offsets)) {
-		return text? strdup (text): NULL;
-	}
-	if (width < 10) {
-		width = 10;
-	}
+R_IPI char *r2ai_apply_offsets(const char *source, const char *answer) {
+	const char *start = strstr (source, "\n[BEGIN]\n");
+	RList *lines = r_str_split_duplist (start? start: source, "\n", true);
+	RList *reply = r_str_split_duplist (answer, "\n", false);
 	RStrBuf *sb = r_strbuf_new ("");
-	RListIter *offiter = offsets->head;
-	const char *p = text;
-	while (p && *p) {
-		const char *nl = strchr (p, '\n');
-		int len = nl? (int)(nl - p): (int)strlen (p);
-		char *line = r_str_ndup (p, len);
-		const char *addr = r2ai_line_has_statement (line)? r2ai_next_offset (&offiter): NULL;
-		r_strbuf_appendf (sb, "%*s | %s\n", width, addr? addr: "", line);
-		free (line);
-		p = nl? nl + 1: NULL;
+	RListIter *it, *next;
+	char *line;
+	int width = 10;
+	r_list_foreach_safe (lines, it, next, line) {
+		char *code = split_offset (line, false);
+		if (code) {
+			memmove (line + strlen (line) + 1, code, strlen (code) + 1);
+			width = R_MAX (width, (int)strlen (line));
+		} else {
+			r_list_delete (lines, it);
+		}
 	}
+	r_list_foreach (reply, it, line) {
+		char *head = (char *)r_str_trim_head_ro (line);
+		char *code = split_offset (head, true);
+		const char *offset = NULL;
+		const char *addr;
+		// A rewritten line needs an explicit source address. Never guess by position.
+		r_list_foreach (lines, next, addr) {
+			const char *original = addr + strlen (addr) + 1;
+			size_t len = strlen (original);
+			if (code? !strcmp (head, addr): len && !strncmp (head, original, len)
+					&& (!head[len] || !strcmp (head + len, ";"))) {
+				if (offset && strcmp (offset, addr)) {
+					offset = NULL;
+					break;
+				}
+				offset = addr;
+			}
+		}
+		if (it != reply->head) {
+			r_strbuf_append (sb, "\n");
+		}
+		r_strbuf_appendf (sb, "%*s | %s", width, r_str_get (offset), code? code: line);
+	}
+	r_list_free (lines);
+	r_list_free (reply);
 	return r_strbuf_drain (sb);
 }
 
@@ -255,11 +256,8 @@ static char *ask(RCorePluginSession *cps, const char *input, bool chat) {
 	return res;
 }
 
-static void add_block(RStrBuf *sb, char *dec, RList *offsets, int *width) {
-	if (offsets) {
-		r2ai_collect_offsets (offsets, dec, width);
-	}
-	r_strbuf_appendf (sb, "\n[BEGIN]\n%s[END]\n", dec);
+static void add_block(RStrBuf *sb, char *dec) {
+	r_strbuf_appendf (sb, "\n[BEGIN]\n%s\n[END]\n", r_str_get (dec));
 	free (dec);
 }
 
@@ -276,9 +274,10 @@ R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool rec
 	const char *cmd;
 	RList *refslist = NULL;
 	char *refs = NULL;
-	RList *offsetslist = offsets? r_list_newf (free): NULL;
-	char *offset_fallback = NULL;
-	int offset_width = 0;
+	if (offsets) {
+		r_strbuf_append (sb, "\nPrefix each mapped statement with its exact source address followed by ' | '. "
+			"Leave comments and lines without a known address unprefixed.");
+	}
 	if (recursive) {
 		refs = r_core_cmd_str (core, "axff~^C[2]~$$");
 		refslist = r_str_split_list (refs, ",", 0);
@@ -290,11 +289,7 @@ R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool rec
 	r_list_foreach (cmdslist, iter, cmd) {
 		char *ocmd = offsets? r2ai_offset_cmd (cmd): NULL;
 		const char *dcmd = ocmd? ocmd: cmd;
-		char *dec = r_core_cmd_str (core, dcmd);
-		if (offsets && !offset_fallback) {
-			offset_fallback = strdup (dec);
-		}
-		add_block (sb, dec, offsetslist, &offset_width);
+		add_block (sb, r_core_cmd_str (core, dcmd));
 		if (recursive) {
 			RListIter *iter2;
 			char *at;
@@ -303,7 +298,7 @@ R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool rec
 				if (core->num->nc.errors) {
 					continue;
 				}
-				add_block (sb, r_core_cmd_str_at (core, n, dcmd), offsetslist, &offset_width);
+				add_block (sb, r_core_cmd_str_at (core, n, dcmd));
 			}
 		}
 		free (ocmd);
@@ -317,27 +312,19 @@ R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool rec
 	if (r_config_get_b (core->config, "r2ai.async")) {
 		const char *q = r_str_get (input);
 		char *title = r_str_newf ("-d%s%s%s%s", recursive? "r": "", offsets? "o": "", *q? " ": "", q);
-		ok = r2ai_async_query (cps, title, s, NULL) > 0;
+		ok = r2ai_async_query (cps, title, s, offsets) > 0;
 		free (title);
 	} else {
 		char *res = ask (cps, s, true);
 		ok = res != NULL;
-		if (res && offsets) {
-			char *ores = R_STR_ISNOTEMPTY (res)
-				? r2ai_apply_offsets (res, offsetslist, offset_width)
-				: (offset_fallback? strdup (offset_fallback): NULL);
-			if (ores) {
-				r_cons_printf (core->cons, "%s\n", ores);
-				free (ores);
-			}
-		} else if (res) {
-			r_cons_printf (core->cons, "%s\n", res);
+		if (res) {
+			char *mapped = offsets? r2ai_apply_offsets (s, res): NULL;
+			r_cons_printf (core->cons, "%s\n", mapped? mapped: res);
+			free (mapped);
 		}
 		free (res);
 	}
 	free (s);
-	free (offset_fallback);
-	r_list_free (offsetslist);
 	r_list_free (cmdslist);
 	free (cmds);
 	return ok;
@@ -586,7 +573,7 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		const char *q = explicit_auto? r_str_trim_head_ro (input + 2): input;
 		if (r_config_get_b (core->config, "r2ai.async")) {
 			char *title = explicit_auto? r_str_newf ("-a %s", q): NULL;
-			r2ai_async_auto (cps, title? title: q, q, NULL);
+			r2ai_async_auto (cps, title? title: q, q);
 			free (title);
 		} else {
 			cmd_r2ai_a (cps, q);
@@ -665,7 +652,7 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		r2ai_cmd_help (core, help_msg_r2ai);
 	} else {
 		if (r_config_get_b (core->config, "r2ai.async")) {
-			r2ai_async_query (cps, input, input, NULL);
+			r2ai_async_query (cps, input, input, false);
 		} else {
 			char *res = ask (cps, input, true);
 			r2ai_print_response (core, res);

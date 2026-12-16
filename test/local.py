@@ -123,6 +123,18 @@ def test(cli, plugin, server, workdir):
             assert json.loads(run("r2ai -Lj")) == [{"role": "system", "content": "summary"}]
             run("r2ai -R")
 
+            run("r2ai -e cmds=?e 0x1234 return 7")
+            server.reply = answer("// comment\nreturn 7;\n0xbad | unknown")
+            mapped = run("r2ai -do")
+            assert mapped.splitlines()[0] == "| // comment" and "0x1234 | return 7;" in mapped, mapped
+            assert "0xbad" not in mapped
+            run("r2ai -e async=true")
+            run("r2ai -do")
+            run("r2ai -sa")
+            assert run("r2ai -sqq") == mapped
+            run("r2ai -e async=false")
+            run("r2ai -R")
+
             def tools(request):
                 if request["messages"][-1]["role"] == "tool":
                     return answer("done")

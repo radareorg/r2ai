@@ -178,7 +178,7 @@ $ r2 ./substitute
 [0x000010a0]> aa
 ```
 
-- Decompile the main function: `r2ai -d` or `r2ai -do` to keep source offsets in the left column
+- Decompile the main function: `r2ai -d` or `r2ai -do` to show source offsets in the left column. `-do` accepts addresses from the input or uniquely matching statements. Unmapped lines have a blank address
 
 ```
 [0x000010a0]> s main
