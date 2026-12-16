@@ -616,6 +616,7 @@ static void check_sync_auto_output(RCorePluginSession *cps) {
 int main(int argc, char **argv) {
 	RCore *core = r_core_new ();
 	RCorePluginSession cps = { .core = core };
+	int original_keys = r_list_length (core->config->nodes);
 	assert (r2ai_init (&cps));
 	RConfig *cfg = core->config;
 	r_cons_set_interactive (core->cons, false);
@@ -753,6 +754,9 @@ int main(int argc, char **argv) {
 	check_query_command_tool (&cps, QUERY_R2CMD);
 	check_query_command_tool (&cps, TEXT_R2CMD);
 	r2ai_fini (&cps);
+	assert (r_list_length (cfg->nodes) == original_keys);
+	assert (!r_config_node_get (cfg, "r2ai.auto.init_commands"));
+	assert (!r_config_node_get (cfg, "r2ai.temperature"));
 	r_core_free (core);
 	puts ("Tool round-trip fixtures passed");
 	return 0;

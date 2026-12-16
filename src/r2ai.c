@@ -804,6 +804,7 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	// Initialize conversation container
 	r2ai_conversation_init (state);
 
+	RListIter *tail = core->config->nodes->tail;
 	r_config_lock (core->config, false);
 	r_config_set_cb (core->config, "r2ai.api", R2AI_DEFAULT_PROVIDER, &cb_r2ai_api);
 	{
@@ -916,6 +917,13 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.async.r2cmd", "Offer the built-in r2cmd tool in async queries outside auto mode");
 	r_config_set_cb (core->config, "r2ai.async.tools", "", cb_r2ai_async_tools);
 	r_config_desc (core->config, "r2ai.async.tools", "Frontend-owned functions for async tasks (OpenAI tools JSON array or base64: encoded JSON)");
+	// New nodes are appended until r_config_lock sorts the list.
+	state->config_keys = r_list_newf (free);
+	RListIter *it = tail? tail->n: core->config->nodes->head;
+	for (; it; it = it->n) {
+		RConfigNode *node = it->data;
+		r_list_append (state->config_keys, strdup (node->name));
+	}
 	r_config_lock (core->config, true);
 
 	r2ai_async_init (state);
@@ -926,54 +934,25 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 R_API bool r2ai_fini(RCorePluginSession *cps) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
-	r2ai_async_fini (state);
-	r_config_lock (core->config, false);
-	r_config_rm (core->config, "r2ai.api");
-	r_config_rm (core->config, "r2ai.acp.command");
-	r_config_rm (core->config, "r2ai.acp.timeout");
-	r_config_rm (core->config, "r2ai.cmds");
-	r_config_rm (core->config, "r2ai.model");
-	r_config_rm (core->config, "r2ai.apitype");
-	r_config_rm (core->config, "r2ai.cacheck");
-	r_config_rm (core->config, "r2ai.prompt");
-	r_config_rm (core->config, "r2ai.markdown");
-	r_config_rm (core->config, "r2ai.quiet");
-	r_config_rm (core->config, "r2ai.system");
-	r_config_rm (core->config, "r2ai.data");
-	r_config_rm (core->config, "r2ai.data.path");
-	r_config_rm (core->config, "r2ai.data.nth");
-	r_config_rm (core->config, "r2ai.history");
-	r_config_rm (core->config, "r2ai.auto.query");
-	r_config_rm (core->config, "r2ai.auto.trace");
-	r_config_rm (core->config, "r2ai.auto.reset_on_query");
-	r_config_rm (core->config, "r2ai.http.timeout");
-	r_config_rm (core->config, "r2ai.http.max_retries");
-	r_config_rm (core->config, "r2ai.http.max_backoff");
-	r_config_rm (core->config, "r2ai.http.backend");
-	r_config_rm (core->config, "r2ai.auto.slim");
-	r_config_rm (core->config, "r2ai.debug");
-	r_config_rm (core->config, "r2ai.async");
-	r_config_rm (core->config, "r2ai.async.purge");
-	r_config_rm (core->config, "r2ai.async.r2cmd");
-	r_config_rm (core->config, "r2ai.async.tools");
-	r_config_lock (core->config, true);
-
-	r2ai_conversation_free (state);
-
-	if (state) {
-		r2ai_acp_free (state->acp);
-		r2ai_tools_free (state->tools);
-		state->tools = NULL;
-		r_vdb_free (state->db);
-		state->db = NULL;
-		free (state->prompt_auto);
-		state->prompt_auto = NULL;
-		free (state->vertex_token);
-		state->vertex_token = NULL;
-		R_FREE (state->cache_prefix);
-		free (state);
-		cps->data = NULL;
+	if (!state) {
+		return true;
 	}
+	r2ai_async_fini (state);
+	RListIter *it;
+	char *name;
+	r_list_foreach (state->config_keys, it, name) {
+		r_config_rm (core->config, name);
+	}
+	r_list_free (state->config_keys);
+	r2ai_conversation_free (state);
+	r2ai_acp_free (state->acp);
+	r2ai_tools_free (state->tools);
+	r_vdb_free (state->db);
+	free (state->prompt_auto);
+	free (state->vertex_token);
+	free (state->cache_prefix);
+	free (state);
+	cps->data = NULL;
 	return true;
 }
 

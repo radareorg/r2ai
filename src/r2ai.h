@@ -168,6 +168,7 @@ struct r2ai_task_queue_t;
 
 // Main state structure to hold all global state
 typedef struct r2ai_state_t {
+	RList *config_keys; // Settings registered by this plugin instance
 	RList *conversation; // Global conversation messages (from messages.c)
 	R2AIStats stats; // Global stats (from auto.c)
 	RList *tools; // Global tools instance (from tools.c)
