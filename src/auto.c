@@ -80,13 +80,12 @@ static void print_assistant_response(RCore *core, const R2AI_Message *message, b
 }
 
 // Helper function to handle final response attempt without tools
-static void handle_final_response_attempt(RCorePluginSession *cps, RList *messages, const char *effective_prompt, char **error, bool quiet) {
+static void handle_final_response_attempt(RCorePluginSession *cps, RList *messages, const char *effective_prompt, bool quiet) {
 	RCore *core = cps->core;
 	if (r_cons_yesno (core->cons, 1, "Try to produce response without tool calling with collected information? (Y/n)")) {
 		char *final_system_prompt = r_str_newf ("%s\n\nIMPORTANT: Do not use any tools. Provide a direct answer based on the collected information.", effective_prompt);
 		R2AIArgs args_final = {
 			.messages = messages,
-			.error = error,
 			.dorag = true,
 			.tools = NULL, // No tools for final response
 			.system_prompt = final_system_prompt
@@ -201,7 +200,6 @@ R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const c
 R_API void process_messages(RCorePluginSession *cps, RList *messages, const char *system_prompt, int n_run) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
-	char *error = NULL;
 	bool interrupted = false;
 	const bool quiet = r2ai_auto_is_quiet (core);
 	const int max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
@@ -222,7 +220,6 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	// Set up args for r2ai_llmcall call with tools directly
 	R2AIArgs args = {
 		.messages = messages,
-		.error = &error,
 		.dorag = true,
 		.tools = r2ai_get_tools (core, cps->data), // Always send tools in auto mode
 		.system_prompt = effective_prompt
@@ -230,8 +227,6 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 
 	R2AI_ChatResponse *response = r2ai_llmcall (cps, args);
 	if (!response) {
-		R_LOG_ERROR ("No response from llmcall");
-		handle_final_response_attempt (cps, messages, effective_prompt, &error, quiet);
 		return;
 	}
 
@@ -241,7 +236,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	if (!message) {
 		R_LOG_ERROR ("No message in response");
 		r2ai_chat_response_free (response);
-		handle_final_response_attempt (cps, messages, effective_prompt, &error, quiet);
+		handle_final_response_attempt (cps, messages, effective_prompt, quiet);
 		return;
 	}
 	const bool has_tool_calls = !r_list_empty (message->tool_calls);
@@ -374,7 +369,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 		} else {
 			R_LOG_DEBUG ("Auto mode loop ending - no more tool calls or interrupted");
 			// all tool responses are in place, so the history stays well ordered
-			handle_final_response_attempt (cps, messages, effective_prompt, &error, quiet);
+			handle_final_response_attempt (cps, messages, effective_prompt, quiet);
 		}
 	} else {
 		r2ai_print_run_end (cps, usage, quiet);

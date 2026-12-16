@@ -252,7 +252,7 @@ R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args) {
 			return NULL;
 		}
 		char *api_url = chat_api_url (request_base, chat_api);
-		res = r2ai_post (core, "openai", api_url, headers, request_json, &code, error);
+		res = r2ai_post (core, provider_name, api_url, headers, request_json, &code, error);
 		free (request_json);
 		free (api_url);
 		if (chat_api != R2AI_CHAT_OPENAI || (code != 404 && code != 405) || !allow_fallback) {

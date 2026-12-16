@@ -95,7 +95,6 @@ static HttpResponse r2ai_http_request_with_retry(HttpRequestFunc func, const HTT
 				R_LOG_WARN ("Server returned %d response code", result.code);
 				free (result.body);
 				result.body = NULL;
-				result.code = 0;
 
 				if (retry_count < request->config.max_retries) {
 					retry_count++;
@@ -103,8 +102,7 @@ static HttpResponse r2ai_http_request_with_retry(HttpRequestFunc func, const HTT
 					sleep_retry (retry_count, request->config.max_backoff);
 					continue;
 				}
-				result.code = -1;
-				break; // Exit the retry loop after max retries
+				break; // Preserve the last server status for the caller
 			}
 		}
 

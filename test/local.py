@@ -41,6 +41,11 @@ def test(cli, plugin, server, workdir):
                                "-e", "http.max_retries=0", *args], cwd=workdir, env=env,
                               capture_output=True, timeout=10, text=True)
 
+    for status in (400, 429, 503):
+        server.status = status
+        failure = call("hello")
+        assert failure.returncode == 1 and f"lmstudio API error {status}" in failure.stderr, failure
+    server.status = 200
     assert call("-Z").returncode == 2
     script = Path(workdir) / "fixture.r2"
     script.write_text("?e script_marker\n")
@@ -71,6 +76,13 @@ def test(cli, plugin, server, workdir):
             run("r2ai -m fixture")
             run("r2ai -e markdown=false")
             run("r2ai -e http.max_retries=0")
+            server.status = 400
+            run("r2ai -e async=true")
+            run("r2ai hello")
+            run("r2ai -sa")
+            assert json.loads(run("r2ai -sj"))["tasks"][0]["error"] == "lmstudio API error 400"
+            run("r2ai -e async=false")
+            server.status = 200
             run(f"r2ai -i {script} hello")
             assert "script_marker" in server.requests[-1]["messages"][-1]["content"]
             run("r2ai -e history=true")

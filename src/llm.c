@@ -141,17 +141,22 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 	char *api_key = NULL;
 	R2AI_ChatResponse *res = NULL;
 
+	char *local_error = NULL;
+	if (!args.error) {
+		args.error = &local_error;
+	}
 	const char *provider = args.provider? args.provider: r_config_get (core->config, "r2ai.api");
 	if (!provider) {
 		provider = "gemini";
 	}
 	const R2AIProvider *prov = r2ai_get_provider (provider);
 	if (!prov) {
-		R_LOG_ERROR ("Unknown provider: %s", provider);
-		return NULL;
+		*args.error = r_str_newf ("Unknown provider: %s", provider);
+		goto cleanup;
 	}
 	if (prov->api_type == R2AI_API_ACP) {
-		return r2ai_send (cps, prov, args);
+		res = r2ai_send (cps, prov, args);
+		goto cleanup;
 	}
 	R2AI_State *state = cps->data;
 	if (!args.model) {
@@ -189,7 +194,7 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 	}
 	// Make sure we have an API key before proceeding
 	if (prov->requires_api_key && R_STR_ISEMPTY (args.api_key)) {
-		R_LOG_ERROR ("No API key found for the %s provider. Use r2ai -K", provider);
+		*args.error = r_str_newf ("No API key found for the %s provider. Use r2ai -K", provider);
 		goto cleanup;
 	}
 
@@ -272,13 +277,15 @@ finish:
 		free ((char *)msg->content);
 		msg->content = strdup (args.input);
 	}
-	if (*args.error) {
-		R_LOG_ERROR ("%s", *args.error);
-		free (*args.error);
-		*args.error = NULL;
-	}
 
 cleanup:
+	if (!res && !*args.error) {
+		*args.error = r_str_newf ("%s returned no response", provider);
+	}
+	if (local_error) {
+		R_LOG_ERROR ("%s", local_error);
+		free (local_error);
+	}
 	free (api_key);
 	free (owned_model);
 	free (owned_provider);

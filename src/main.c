@@ -344,15 +344,12 @@ int main(int argc, const char **argv) {
 			char *res = r2ai (&cps, args);
 			if (res) {
 				r_cons_println (core->cons, res);
-				free (res);
+			} else {
+				R_LOG_ERROR ("%s", err? err: "No reply");
+				status = 1;
 			}
-			if (err) {
-				R_LOG_ERROR ("%s", err);
-				free (err);
-				if (acp) {
-					status = 1;
-				}
-			}
+			free (res);
+			free (err);
 			free (prompt);
 			r_cons_flush (core->cons);
 		}

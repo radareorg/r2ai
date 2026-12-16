@@ -196,23 +196,7 @@ R_IPI R2AI_ChatResponse *r2ai_rawtools_llmcall(RCorePluginSession *cps, const R2
 
 		r2ai_chat_response_free (response);
 
-		R2AI_ChatResponse *fallback_response = r2ai_send (cps, p, args);
-
-		if (fallback_response && fallback_response->message && fallback_response->message->content && *fallback_response->message->content) {
-			return fallback_response;
-		}
-
-		r2ai_chat_response_free (fallback_response);
-
-		R2AI_ChatResponse *warning_response = R_NEW0 (R2AI_ChatResponse);
-		R2AI_Message *msg = R_NEW0 (R2AI_Message);
-		if (msg) {
-			msg->role = strdup ("assistant");
-			msg->content = strdup ("Warning: LLM provided no response content");
-			*((R2AI_Message **)&warning_response->message) = msg;
-		}
-		R_LOG_WARN ("LLM provided no response content");
-		return warning_response;
+		return r2ai_send (cps, p, args);
 	}
 
 	return response;
