@@ -537,8 +537,8 @@ static bool cmd_r2ai_id(RCorePluginSession *cps, const char *input) {
 R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
-	if (state->acp_running_tool) {
-		R_LOG_ERROR ("Cannot invoke r2ai from an active ACP tool call");
+	if (state->running_tool) {
+		R_LOG_ERROR ("Cannot invoke r2ai from an active tool call");
 		return;
 	}
 	if (!*input || *input == '?' || r_str_startswith (input, "-h")) {

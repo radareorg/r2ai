@@ -178,7 +178,10 @@ R_IPI char *r2ai_auto_query(RCorePluginSession *cps, const char *query) {
 }
 
 static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet) {
+	R2AI_State *state = cps->data;
 	R2AI_Message *assistant = r_list_last (messages);
+	// A nested r2ai command could reset the history being iterated.
+	state->running_tool = true;
 	bool interrupted = false;
 	RListIter *iter;
 	R2AI_ToolCall *call;
@@ -207,6 +210,7 @@ static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet) {
 		free (hint);
 		r2ai_tool_result_fini (&result);
 	}
+	state->running_tool = false;
 	return !interrupted;
 }
 

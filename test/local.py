@@ -181,10 +181,11 @@ def test(cli, plugin, server, workdir):
                 if request["messages"][-1]["role"] == "tool":
                     return answer("done")
                 calls = [{"id": str(i), "type": "function", "function": {
-                    "name": "r2cmd", "arguments": json.dumps({"command": f"?e {i} # note"})}}
-                         for i in range(2)]
+                    "name": "r2cmd", "arguments": json.dumps({"command": cmd})}}
+                         for i, cmd in enumerate(commands)]
                 return {"choices": [{"message": {"role": "assistant", "tool_calls": calls}}]}
 
+            commands = ["?e 0 # note", "?e 1 # note"]
             server.reply = tools
             run("r2ai -e auto.yolo=true")
             assert run("r2ai -a two calls") == "done"
@@ -195,6 +196,9 @@ def test(cli, plugin, server, workdir):
             assert run("r2ai -Lj") == history
             assert "Deleted 4 messages" in run("r2ai -L-4")
             assert "Deleted 1 message" in run("r2ai -L-20")
+            commands = ["r2ai -R"]
+            assert run("r2ai -a nested reset") == "done"
+            assert len(json.loads(run("r2ai -Lj"))) == 4
         finally:
             r2.stdin.close()
             assert r2.wait(timeout=10) == 0

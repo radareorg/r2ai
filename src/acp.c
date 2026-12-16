@@ -731,9 +731,9 @@ static bool auto_interrupted(void *user) {
 static char *run_r2cmd(void *user, const char *args, ut64 deadline R_UNUSED, bool *failed) {
 	RCorePluginSession *cps = user;
 	R2AI_State *state = cps->data;
-	state->acp_running_tool = true;
+	state->running_tool = true;
 	R2AI_ToolResult result = execute_tool (cps, "r2cmd", args);
-	state->acp_running_tool = false;
+	state->running_tool = false;
 	*failed = !result.success;
 	char *output = result.output;
 	result.output = NULL;
