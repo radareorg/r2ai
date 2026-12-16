@@ -1004,6 +1004,7 @@ static void continue_query(RCorePluginSession *cps, const char *args) {
 	task_lock (t);
 	RList *history = NULL;
 	R2AIACP *acp = NULL;
+	bool needs_tools = false;
 	R2AITaskKind kind = t->kind;
 	RConfig *config = core->config;
 	if (final_response_locked (t)
@@ -1014,9 +1015,11 @@ static void continue_query(RCorePluginSession *cps, const char *args) {
 			const char *previous = r_config_get (t->llm_core->config, "r2ai.acp.command");
 			char *cwd = r_sys_getdir ();
 			if (t->acp && cwd && !strcmp (cwd, t->acp_cwd) && !strcmp (r_str_get (command), r_str_get (previous))) {
-				/* A live agent session has one owner and one next turn. */
-				acp = t->acp;
-				t->acp = NULL;
+				needs_tools = r_config_get_b (config, "r2ai.async.r2cmd") && !r2ai_acp_tools_requested (t->acp);
+				if (!needs_tools) {
+					acp = t->acp;
+					t->acp = NULL;
+				}
 			}
 			free (cwd);
 		} else if (kind == R2AI_TASK_QUERY && !strcmp (r_str_get (t->model), r_str_get (r_config_get (config, "r2ai.model")))) {
@@ -1030,7 +1033,9 @@ static void continue_query(RCorePluginSession *cps, const char *args) {
 	}
 	task_unlock (t);
 	queue_unlock (queue (cps));
-	if (history || acp) {
+	if (needs_tools) {
+		r_cons_println (core->cons, "This ACP session started without tools. Set async.r2cmd=false to continue it or start a new task.");
+	} else if (history || acp) {
 		submit (cps, kind, query, query, false, history, acp);
 	} else {
 		r_cons_printf (core->cons, "Cannot continue task %d with the current session and provider settings\n", (int)id);

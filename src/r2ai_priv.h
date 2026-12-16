@@ -22,6 +22,7 @@ static inline bool r2ai_is_acp(const char *provider) {
 	return provider && !strcmp (provider, "acp");
 }
 
+R_IPI bool r2ai_acp_tools_requested(const R2AIACP *acp);
 R_IPI void r2ai_acp_free(R2AIACP *acp);
 R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd,
 	const char *input, R2AIACPCancel cancel, R2AIACPCommand command, void *user, char **error);

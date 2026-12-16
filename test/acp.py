@@ -213,6 +213,13 @@ def test(cli, plugin):
                 assert json.loads(run("r2ai -sj"))["tasks"][-1]["response"].endswith(": failed")
                 run("r2ai -e auto.yolo=false")
                 run("r2ai -e async.r2cmd=true")
+                followup = f"r2ai -sc {tasks[1]['id']} YWdhaW4="
+                assert "started without tools" in run(followup)
+                run("r2ai -e async.r2cmd=false")
+                run(followup)
+                run("r2ai -sa")
+                assert json.loads(run("r2ai -sj"))["tasks"][-1]["response"] == "test agent 2: again"
+                run("r2ai -e async.r2cmd=true")
                 run("r2ai mcp s 0x5678")
                 run("r2ai -sa")
                 task = json.loads(run("r2ai -sj"))["tasks"][-1]

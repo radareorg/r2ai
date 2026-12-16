@@ -46,6 +46,10 @@ typedef struct {
 	bool cancelling;
 } ACPWait;
 
+R_IPI bool r2ai_acp_tools_requested(const R2AIACP *acp) {
+	return acp && acp->tools_requested;
+}
+
 R_IPI void r2ai_acp_free(R2AIACP *acp) {
 	if (!acp) {
 		return;
@@ -689,6 +693,10 @@ fail:
 	return NULL;
 }
 #else
+R_IPI bool r2ai_acp_tools_requested(const R2AIACP *acp R_UNUSED) {
+	return false;
+}
+
 R_IPI void r2ai_acp_free(R2AIACP *acp R_UNUSED) {
 }
 
