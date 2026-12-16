@@ -82,7 +82,8 @@ typedef struct r2ai_task_t {
 	RCorePluginSession *cps;
 	const RConfig *submit_config; /* identity of the submitting command context */
 	bool sandboxed;
-	RCore *llm_core; /* shallow core view with an owned request config snapshot */
+	RCore *llm_core; /* configuration only, no shared console */
+	R2AI_State worker_state; /* private provider caches */
 	time_t created;
 	time_t started;
 	time_t finished;

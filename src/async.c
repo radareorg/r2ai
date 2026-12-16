@@ -107,6 +107,8 @@ static void task_free(R2AITask *t) {
 	r2ai_tools_free (t->frontend_tools);
 	r_config_free (t->llm_core->config);
 	free (t->llm_core);
+	free (t->worker_state.vertex_token);
+	free (t->worker_state.cache_prefix);
 	free (t->title);
 	free (t->query);
 	free (t->system_prompt);
@@ -169,8 +171,7 @@ static R2AI_ChatResponse *run_llm_once(R2AITask *t) {
 		.tools = t->tools,
 		.error = &error,
 	};
-	RCorePluginSession worker_session = *t->cps;
-	worker_session.core = t->llm_core;
+	RCorePluginSession worker_session = { .core = t->llm_core, .data = &t->worker_state };
 	if (r_config_get_b (t->llm_core->config, "r2ai.auto.trace")) {
 		R_LOG_INFO ("r2ai async task %d | request %d", t->id, R_MAX (1, t->steps));
 	}
@@ -500,11 +501,14 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->cps = cps;
 	t->submit_config = core->config;
 	t->sandboxed = r_sandbox_enable (false);
-	/* Snapshot on the main thread, before it can mutate the shared core.
-	 * Only config is owned; providers borrow the remaining session fields. */
-	t->llm_core = R_NEW (RCore);
-	*t->llm_core = *core;
+	// Workers never borrow a mutable provider cache or the console break stack.
+	t->llm_core = R_NEW0 (RCore);
 	t->llm_core->config = r_config_clone (core->config);
+	R2AI_State *state = cps->data;
+	if (r_str_startswith (t->provider, "vertex") && state->vertex_token_expiry > r_time_now_mono ()) {
+		t->worker_state.vertex_token = r_str_new (state->vertex_token);
+		t->worker_state.vertex_token_expiry = state->vertex_token_expiry;
+	}
 	t->kind = kind;
 	t->state = R2AI_TASK_PENDING;
 	t->title = strdup (title? title: "");

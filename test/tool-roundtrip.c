@@ -628,9 +628,12 @@ int main(int argc, char **argv) {
 	requests = 0;
 	r_config_set_b (cfg, "r2ai.async", true);
 	r_config_set_b (cfg, "r2ai.auto.yolo", true);
+	r_config_set_b (cfg, "r2ai.cacheck", true);
 	cmd_r2ai (&cps, "fixture query");
 	cmd_r2ai (&cps, "-sa");
 	assert (requests == 1);
+	assert (!((R2AI_State *)cps.data)->cache_prefix);
+	r_config_set_b (cfg, "r2ai.cacheck", false);
 
 	requests = 0;
 	fixture = OPENAI_CHAT;
