@@ -80,6 +80,9 @@ test-tool-roundtrip: $(OBJS)
 	trap 'rm -f "$$fixture"' EXIT; \
 	$(CC) $(CFLAGS) -UNDEBUG -o "$$fixture" ../test/tool-roundtrip.c $(filter-out http.o,$(OBJS)) $(LDFLAGS) -lm && "$$fixture"
 
+test-local: all
+	python3 ../test/local.py ./r2ai$(DOTEXE) ./r2ai$(DOTLIB)
+
 test-acp: all
 	python3 ../test/acp.py ./r2ai$(DOTEXE) ./r2ai$(DOTLIB)
 
@@ -169,4 +172,4 @@ r2check:
 clean:
 	rm -f *.o *.d
 
-.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test test-tool-roundtrip test-acp test-vdb
+.PHONY: all bindist try doc-install fmt user-install user-uninstall install uninstall r2check clean test test-tool-roundtrip test-acp test-local test-vdb

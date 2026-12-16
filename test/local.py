@@ -1,0 +1,85 @@
+"""Exercise the CLI and the loaded plugin with a local provider."""
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def answer(text):
+    return {"choices": [{"message": {"role": "assistant", "content": text}}]}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.requests.append(request)
+        body = json.dumps(self.server.reply).encode()
+        self.send_response(self.server.status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def test(cli, plugin, server, workdir):
+    env = dict(PATH=os.environ["PATH"], HOME=workdir, XDG_CONFIG_HOME=workdir, NO_PROXY="127.0.0.1")
+    url = f"http://127.0.0.1:{server.server_port}/v1"
+    server.requests = []
+    server.status = 200
+    server.reply = answer("test reply")
+
+    with subprocess.Popen(["r2", "-NN", "-q0", "--"], cwd=workdir, env=env,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as r2:
+        def run(command=None):
+            if command is not None:
+                r2.stdin.write((command + "\n").encode())
+                r2.stdin.flush()
+            reply = bytearray()
+            while not reply.endswith(b"\0"):
+                assert select.select([r2.stdout], [], [], 10)[0], command
+                data = os.read(r2.stdout.fileno(), 4096)
+                assert data, command
+                reply.extend(data)
+            return reply[:-1].decode().strip()
+
+        try:
+            run()
+            run(f"L {plugin}")
+            run("r2ai -p lmstudio")
+            run(f"r2ai -b {url}")
+            run("r2ai -m fixture")
+            run("r2ai -e markdown=false")
+            run("r2ai -e http.max_retries=0")
+            run("r2ai -e history=true")
+            assert run("r2ai first") == "test reply"
+            history = run("r2ai -Lj")
+            assert len(json.loads(history)) == 2
+            for empty in ["", "  \n"]:
+                server.reply = answer(empty)
+                run("r2ai -C")
+                assert run("r2ai -Lj") == history
+            server.reply = answer("summary")
+            run("r2ai -C")
+            assert json.loads(run("r2ai -Lj")) == [{"role": "system", "content": "summary"}]
+            run("r2ai -R")
+        finally:
+            r2.stdin.close()
+            assert r2.wait(timeout=10) == 0
+
+
+if __name__ == "__main__" and os.name == "posix":
+    with tempfile.TemporaryDirectory() as workdir, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            test(*(str(Path(path).resolve()) for path in sys.argv[1:]), server, workdir)
+        finally:
+            server.shutdown()
+    print("Local provider checks passed")

@@ -547,6 +547,11 @@ static void process_conversation_with_llm(RCorePluginSession *cps, bool compact)
 		return;
 	}
 
+	if (compact && R_STR_ISEMPTY (r_str_trim_head_ro (r_str_get (res)))) {
+		R_LOG_ERROR ("Empty summary, keeping the original conversation");
+		free (res);
+		return;
+	}
 	if (res) {
 		if (compact) {
 			// Clear the conversation and add summary as system message
