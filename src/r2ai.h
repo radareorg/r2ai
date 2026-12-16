@@ -42,6 +42,7 @@ typedef struct {
 // HTTP request structure
 typedef struct {
 	R2AI_HttpConfig config;
+	RCons *cons;
 	const char *url;
 	const char *data;
 	const char **headers;

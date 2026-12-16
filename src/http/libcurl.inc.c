@@ -9,11 +9,6 @@ typedef struct {
 
 // Callback function for curl to write response data
 static size_t write_callback(void *contents, size_t size, size_t nmemb, void *userp) {
-	// Check if we've been interrupted
-	if (r2ai_http_interrupted) {
-		return 0; // Return 0 to abort the transfer
-	}
-
 	size_t realsize = size * nmemb;
 	CurlResponse *mem = (CurlResponse *)userp;
 
@@ -33,7 +28,7 @@ static size_t write_callback(void *contents, size_t size, size_t nmemb, void *us
 
 // Curl progress callback function to handle interrupts
 static int progress_callback(void *clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
-	return r2ai_http_interrupted? 1: 0;
+	return http_interrupted (clientp);
 }
 
 static HttpResponse curl_http_request(const HTTPRequest *request, bool is_post) {	HttpResponse error = { .code = -1 };
@@ -81,7 +76,7 @@ static HttpResponse curl_http_request(const HTTPRequest *request, bool is_post) 
 
 	curl_easy_setopt (curl, CURLOPT_NOPROGRESS, 0L);
 	curl_easy_setopt (curl, CURLOPT_XFERINFOFUNCTION, progress_callback);
-	curl_easy_setopt (curl, CURLOPT_XFERINFODATA, NULL);
+	curl_easy_setopt (curl, CURLOPT_XFERINFODATA, request->cons);
 
 	curl_easy_setopt (curl, CURLOPT_CONNECTTIMEOUT, 10L);
 	curl_easy_setopt (curl, CURLOPT_TIMEOUT, (long)request->config.timeout);
@@ -89,7 +84,7 @@ static HttpResponse curl_http_request(const HTTPRequest *request, bool is_post) 
 
 	res = curl_easy_perform (curl);
 
-	if (r2ai_http_interrupted) {
+	if (http_interrupted (request->cons)) {
 		R_LOG_DEBUG ("HTTP request was interrupted by user");
 		goto cleanup;
 	}

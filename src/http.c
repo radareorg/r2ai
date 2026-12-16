@@ -1,13 +1,7 @@
 /* Copyright r2ai - 2023-2026 - pancake */
 
 #define _GNU_SOURCE
-// #define _POSIX_C_SOURCE 200809L
-#include <signal.h>
-#include "r2ai.h"
 #include "r2ai_priv.h"
-
-// Global flag for tracking interrupt status
-static volatile sig_atomic_t r2ai_http_interrupted = 0;
 
 // Helper function to get HTTP configuration with defaults
 static R2AI_HttpConfig get_http_config(RCore *core) {
@@ -29,109 +23,39 @@ static R2AI_HttpConfig get_http_config(RCore *core) {
 	return config;
 }
 
-#if R2__UNIX__ && !__wasi__
-// Signal handler for timeout (SIGALRM)
-static void r2ai_http_sigint_handler(int sig) {
-	if (sig == SIGALRM) {
-		r2ai_http_interrupted = 1;
-	}
-}
-#endif
-
-// Portable break callback for r_cons_break (handles SIGINT)
-static void r2ai_http_break_callback(void *user) {
-	(void)user;
-	r2ai_http_interrupted = 1;
+static bool http_interrupted(void *user) {
+	return user && r_cons_is_breaked (user);
 }
 
-// Function pointer type for HTTP request implementations
-typedef HttpResponse(*HttpRequestFunc)(const HTTPRequest *request);
+typedef HttpResponse (*HttpRequestFunc)(const HTTPRequest *request);
 
-// Simple retry sleep
-static void sleep_retry(int retry_count, int max_sleep_seconds) {
-	int delay_seconds = retry_count + 1; // sleep 1, 2, 3, ... seconds
-	if (delay_seconds > max_sleep_seconds) {
-		delay_seconds = max_sleep_seconds;
+static HttpResponse r2ai_http_request_with_retry(HttpRequestFunc func, const HTTPRequest *request) {
+	RCons *cons = request->cons;
+	if (cons) {
+		r_cons_break_push (cons, NULL, NULL);
 	}
-	r_sys_sleep (delay_seconds);
-}
-
-// Generic HTTP request with retry logic
-static HttpResponse r2ai_http_request_with_retry(HttpRequestFunc func, const HTTPRequest *request, RCore *core) {
-	// Install portable break handler for interruption
-	if (core && core->cons) {
-		r_cons_break_push (core->cons, r2ai_http_break_callback, NULL);
-	}
-
-	// Reset interrupt flag
-	r2ai_http_interrupted = 0;
-
-#if R2__UNIX__ && !__wasi__
-	// Ignore SIGWINCH to prevent window resize from interrupting child processes
-	struct sigaction old_winch_act;
-	sigaction (SIGWINCH, &(struct sigaction){ .sa_handler = SIG_IGN }, &old_winch_act);
-#endif
-
-	// Retry loop
-	HttpResponse result = { 0 };
-	int retry_count = 0;
-	bool success = false;
-
-	while (!success && retry_count <= request->config.max_retries && !r2ai_http_interrupted) {
+	HttpResponse result = { .code = -1 };
+	int attempt;
+	for (attempt = 0; !http_interrupted (cons); attempt++) {
 		result = func (request);
-
-		// Check if we were interrupted
-		if (r2ai_http_interrupted) {
-			R_LOG_DEBUG ("HTTP request was interrupted by user");
+		if (http_interrupted (cons)) {
 			free (result.body);
-			result.body = NULL;
-			result.code = -1;
-			break; // Exit the retry loop
+			result = (HttpResponse){ .code = -1 };
+			break;
 		}
-
-		// Check for rate limiting or server errors (429, 500, 502, 503, 504)
-		if (result.code > 0) {
-			if (result.code == 429 || (result.code >= 500 && result.code < 600)) {
-				R_LOG_WARN ("Server returned %d response code", result.code);
-				free (result.body);
-				result.body = NULL;
-
-				if (retry_count < request->config.max_retries) {
-					retry_count++;
-					R_LOG_INFO ("Retrying request (%d/%d) after error...", retry_count, request->config.max_retries);
-					sleep_retry (retry_count, request->config.max_backoff);
-					continue;
-				}
-				break; // Preserve the last server status for the caller
-			}
+		bool retry = !result.body || result.code <= 0 || result.code == 429
+			|| (result.code >= 500 && result.code < 600);
+		if (!retry || attempt >= request->config.max_retries) {
+			break;
 		}
-
-		// Check for other failures
-		if (result.code <= 0 || !result.body) {
-			free (result.body);
-			result.body = NULL;
-			result.code = -1;
-			if (retry_count < request->config.max_retries) {
-				retry_count++;
-				R_LOG_INFO ("Retrying request (%d/%d) after failure...", retry_count, request->config.max_retries);
-				sleep_retry (retry_count, request->config.max_backoff);
-				continue;
-			}
-			break; // Exit the retry loop after max retries
-		}
-		success = true;
+		R_LOG_INFO ("Retrying HTTP request (%d/%d) after status %d", attempt + 1, request->config.max_retries, result.code);
+		free (result.body);
+		result = (HttpResponse){ .code = -1 };
+		r_sys_sleep (R_MIN (attempt + 1, request->config.max_backoff));
 	}
-
-	// Restore the original break handler
-	if (core && core->cons) {
-		r_cons_break_pop (core->cons);
+	if (cons) {
+		r_cons_break_pop (cons);
 	}
-
-#if R2__UNIX__ && !__wasi__
-	// Restore SIGWINCH handler
-	sigaction (SIGWINCH, &old_winch_act, NULL);
-#endif
-
 	return result;
 }
 
@@ -147,7 +71,6 @@ static HttpRequestFunc select_backend(const char *backend, bool is_post) {
 		backend = "socket";
 #elif R2__WINDOWS__
 		// TODO: we should use pwsh or r2 by default, but for not it seems the only backend that works on Windows is r2curl+system
-		r_sys_setenv ("R2_CURL", "1");
 		backend = "system";
 #elif USE_LIBCURL && HAVE_LIBCURL
 		backend = "libcurl";
@@ -163,20 +86,19 @@ static HttpRequestFunc select_backend(const char *backend, bool is_post) {
 		func = is_post? curl_http_post: curl_http_get;
 #else
 		R_LOG_WARN ("LibCurl requested but not available, falling back to socket implementation");
-		func = is_post? socket_http_post_with_interrupt: socket_http_get_with_interrupt;
+		func = socket_http_request;
 #endif
 	} else if (!strcmp (backend, "socket")) {
-		func = is_post? socket_http_post_with_interrupt: socket_http_get_with_interrupt;
+		func = socket_http_request;
 	} else if (!strcmp (backend, "pwsh") || !strcmp (backend, "powershell")) {
 #if R2__WINDOWS__
 		func = is_post? windows_http_post: windows_http_get;
 #else
 		R_LOG_WARN ("powershell is only available on Windows");
-		func = is_post? socket_http_post_with_interrupt: socket_http_get_with_interrupt;
+		func = socket_http_request;
 #endif
 	} else if (!strcmp (backend, "r2curl")) {
-		r_sys_setenv ("R2_CURL", "1");
-		func = is_post? socket_http_post_with_interrupt: socket_http_get_with_interrupt;
+		func = is_post? system_curl_post: system_curl_get;
 	}
 	return func;
 }
@@ -223,6 +145,7 @@ static HttpResponse r2ai_http_request(const char *method, RCore *core, const cha
 
 	HTTPRequest request = {
 		.config = get_http_config (core),
+		.cons = core->cons,
 		.url = url,
 		.data = data,
 		.headers = merged
@@ -247,7 +170,7 @@ static HttpResponse r2ai_http_request(const char *method, RCore *core, const cha
 	if (!func) {
 		R_LOG_ERROR ("Cannot find a valid http backend");
 	}
-	HttpResponse res = func? r2ai_http_request_with_retry (func, &request, core): (HttpResponse){ .body = NULL, .code = -1, .length = 0 };
+	HttpResponse res = func? r2ai_http_request_with_retry (func, &request): (HttpResponse){ .body = NULL, .code = -1, .length = 0 };
 	if (debug) {
 		eprintf ("HTTP response status %d\n", res.code);
 	}

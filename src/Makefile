@@ -69,6 +69,7 @@ OBJS+=wizard.o
 
 # headers and included sources change object layouts: never link stale objects
 $(OBJS): $(wildcard *.h)
+http.o: $(wildcard http/*.inc.c)
 
 all: $(OBJS) r2check
 	$(CC) -fPIC -shared -o r2ai$(DOTLIB) $(OBJS) $(CFLAGS) $(LDFLAGS)

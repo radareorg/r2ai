@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
@@ -29,7 +30,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The client timed out.
 
 
 def test(cli, plugin, server, workdir):
@@ -54,6 +58,15 @@ def test(cli, plugin, server, workdir):
     server.status = 200
     result = call(*decompile)
     assert result.returncode == 0 and "test reply" in result.stdout, result
+    def delayed(request):
+        time.sleep(1.3)
+        return answer("delayed reply")
+
+    server.reply = delayed
+    socket = ("-e", "http.backend=socket")
+    assert call(*socket, "-e", "http.timeout=1", "slow").returncode == 1
+    assert "delayed reply" in call(*socket, "-e", "http.timeout=5", "slow").stdout
+    server.reply = answer("test reply")
     assert call("-Z").returncode == 2
     script = Path(workdir) / "fixture.r2"
     script.write_text("?e script_marker\n")
