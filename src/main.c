@@ -158,6 +158,10 @@ int main(int argc, const char **argv) {
 			decompile_recursive = true;
 			break;
 		case 'p':
+			if (!r2ai_get_provider (opt.arg)) {
+				R_LOG_ERROR ("Unknown provider: %s", opt.arg);
+				goto usage;
+			}
 			provider = opt.arg;
 			break;
 		case 'm':
@@ -196,7 +200,9 @@ int main(int argc, const char **argv) {
 					char *key = r_str_startswith (var, "r2ai")
 						? strdup (var)
 						: r_str_newf ("r2ai.%s", var);
-					if (!r_config_set (core->config, key, value)) {
+					if ((!strcmp (key, "r2ai.api") && !r2ai_get_provider (value))
+							|| !r_config_set (core->config, key, value)) {
+						R_LOG_ERROR ("Invalid setting: %s", key);
 						status = 2;
 					}
 					free (key);
