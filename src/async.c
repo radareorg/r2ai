@@ -738,7 +738,7 @@ static R2AITask *find_actionable(R2AITaskQueue *q, int id) {
 			continue;
 		}
 		task_lock (t);
-		bool actionable = task_is_actionable_locked (t);
+		bool actionable = (id || !t->inspected) && task_is_actionable_locked (t);
 		task_unlock (t);
 		if (actionable) {
 			return t;
@@ -877,9 +877,10 @@ static void interact_once(RCorePluginSession *cps, int id) {
 	R2AITaskState st = t->state;
 	int tid = t->id;
 	ut64 sequence = t->tool_sequence;
-	char *output = r_strbuf_drain_nofree (t->output);
-	char *err = t->error;
-	t->error = NULL;
+	bool retain = is_done (st) && !r_config_get_b (core->config, "r2ai.async.purge");
+	t->inspected = retain;
+	char *output = retain? strdup (r_strbuf_get (t->output)): r_strbuf_drain_nofree (t->output);
+	char *err = r_str_new (t->error);
 	char *tool_name = t->pending_tool_name? strdup (t->pending_tool_name): NULL;
 	char *tool_args = t->pending_tool_args? strdup (t->pending_tool_args): NULL;
 	R2AITaskKind kind = t->kind;
@@ -887,7 +888,7 @@ static void interact_once(RCorePluginSession *cps, int id) {
 		&& r_config_get_b (t->llm_core->config, "r2ai.auto.yolo")
 		&& r_config_get_b (core->config, "r2ai.auto.yolo");
 	task_unlock (t);
-	if (is_done (st)) {
+	if (is_done (st) && !retain) {
 		drop_task_locked (q, t);
 	}
 	queue_unlock (q);

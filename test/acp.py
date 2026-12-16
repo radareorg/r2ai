@@ -201,6 +201,10 @@ def test(cli, plugin):
                 assert [(task["state"], task["response"]) for task in tasks] == [
                     ("complete", "test agent 1: 0x3456"), ("complete", "test agent 1: independent"),
                 ], tasks
+                assert "0x3456" in run(f"r2ai -si {tasks[0]['id']}")
+                assert "independent" in run("r2ai -si")
+                assert run("r2ai -si") == ""
+                assert "0x3456" in run(f"r2ai -si {tasks[0]['id']}")
                 run("s 0x4567")
                 encoded = base64.b64encode(b"mcp s").decode()
                 run(f"r2ai -sc {tasks[0]['id']} {encoded}")
