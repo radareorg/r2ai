@@ -19,6 +19,9 @@ R_IPI char *r2ai_anthropic_request(const R2AIArgs *args, bool vertex) {
 	}
 	pj_kn (pj, "max_tokens", args->max_tokens? args->max_tokens: 4096);
 	if (args->thinking_tokens >= 1024) {
+		if (args->deterministic || args->temperature >= 0) {
+			R_LOG_WARN ("Anthropic thinking mode overrides sampling settings");
+		}
 		pj_ko (pj, "thinking");
 		pj_ks (pj, "type", "enabled");
 		pj_kn (pj, "budget_tokens", args->thinking_tokens);
@@ -27,6 +30,8 @@ R_IPI char *r2ai_anthropic_request(const R2AIArgs *args, bool vertex) {
 		// top_p is not sent because newer models reject it along with temperature
 		pj_kn (pj, "temperature", 0);
 		pj_kn (pj, "top_k", 1);
+	} else if (args->temperature >= 0) {
+		pj_kd (pj, "temperature", args->temperature);
 	}
 	if (R_STR_ISNOTEMPTY (args->system_prompt)) {
 		pj_ks (pj, "system", args->system_prompt);

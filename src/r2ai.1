@@ -124,16 +124,19 @@ Warn when chat requests are not append-only and may miss provider prompt-cache h
 Maximum output tokens or total tokens.
 .TP
 .B r2ai.temperature
-Creativity level (0=not creative, 1=very creative).
+Sampling temperature for HTTP providers. Leave empty to use provider defaults.
+.TP
+.B r2ai.deterministic
+Request greedy sampling with temperature zero. Anthropic thinking mode overrides sampling controls.
 .TP
 .B r2ai.cmds
 R2 command to issue and send output in context to model.
 .TP
+.B r2ai.hlang
+Response language for templates that reference this setting.
+.TP
 .B r2ai.lang
 Programming language for decompilation (only for \fBr2ai -d\fR).
-.TP
-.B r2ai.hlang
-Language for AI responses.
 .TP
 .B r2ai.prompt
 User prompt for \fBr2ai -d\fR.
@@ -177,9 +180,6 @@ Show the final reply and any approval prompts in synchronous auto mode (default 
 .TP
 .B r2ai.debug
 Log HTTP methods, endpoints with URL credentials, queries and fragments removed, and response status codes (default false).
-.TP
-.B r2ai.http.use_files
-Use files for arguments if CURL argument too long.
 .TP
 .B r2ai.http.headers
 Extra HTTP headers added to every provider request, one per line ('\\n' separated). Defaults to the R2AI_HEADERS environment variable.

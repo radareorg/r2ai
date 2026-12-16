@@ -196,12 +196,18 @@ int main(int argc, const char **argv) {
 					char *key = r_str_startswith (var, "r2ai")
 						? strdup (var)
 						: r_str_newf ("r2ai.%s", var);
-					r_config_set (core->config, key, value);
+					if (!r_config_set (core->config, key, value)) {
+						status = 2;
+					}
 					free (key);
 				} else {
-					r_cons_println (core->cons, "Invalid format for -e. Use var=value.");
+					R_LOG_ERROR ("Invalid format for -e. Use var=value.");
+					status = 2;
 				}
 				free (var_value);
+				if (status) {
+					goto beach;
+				}
 			}
 			break;
 		case 'E':

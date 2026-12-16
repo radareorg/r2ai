@@ -153,14 +153,16 @@ static char *chat_request_json(RCorePluginSession *cps, const R2AIArgs *args, co
 			pj_kn (pj, "repeat_last_n", 0);
 			pj_kn (pj, "repeat_penalty", 1);
 			pj_kn (pj, "seed", 123);
-		} else if (args->temperature > 0) {
+		} else if (args->temperature >= 0) {
 			pj_kd (pj, "temperature", args->temperature);
 		}
 		pj_end (pj);
-	} else if (is_ollama_provider || !strcmp (provider, "mistral")) {
-		pj_kn (pj, "max_tokens", args->max_tokens? args->max_tokens: 5128);
 	} else {
-		pj_kn (pj, "max_completion_tokens", args->max_tokens? args->max_tokens: 5128);
+		const bool legacy = is_ollama_provider || !strcmp (provider, "mistral");
+		pj_kn (pj, legacy? "max_tokens": "max_completion_tokens", args->max_tokens? args->max_tokens: 5128);
+		if (args->deterministic || args->temperature >= 0) {
+			pj_kd (pj, "temperature", args->deterministic? 0: args->temperature);
+		}
 	}
 	if (use_generate) {
 		pj_ks (pj, "prompt", generate_prompt);

@@ -223,7 +223,7 @@ static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) 
 	}
 	if (!args.temperature) {
 		const char *configtemp = r_config_get (core->config, "r2ai.temperature");
-		args.temperature = configtemp? atof (configtemp): 0;
+		args.temperature = R_STR_ISNOTEMPTY (configtemp)? atof (configtemp): -1;
 	}
 	args.deterministic = r_config_get_b (core->config, "r2ai.deterministic");
 

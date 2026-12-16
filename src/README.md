@@ -102,10 +102,11 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.apitype | Use chat completions (default) or the native Ollama `generate` operation. |
 | r2ai.cacheck | Warn when chat requests are not append-only and may miss provider prompt-cache hits. |
 | r2ai.max_tokens  | Maximum output tokens or maximum total tokens. Check the appropriate limits for your model     |
-| r2ai.temperature | How creative the model should be. 0=not creative, 1=very creative                              |
+| r2ai.temperature | Sampling temperature for HTTP requests. Empty uses the provider default. Set only for models that accept temperature. |
+| r2ai.deterministic | Request greedy sampling with zero temperature. Anthropic thinking mode overrides sampling controls. ACP agents manage sampling separately. |
 | r2ai.cmds        | R2 command to issue and send output in context to model                                        |
+| r2ai.hlang | Response language for templates that reference it, including `-q explain`. |
 | r2ai.lang        | Tells LLM which programming language to use for decompilation result. Only works for `r2ai -d` |
-| r2ai.hlang       | Tells LLM in which language to speak                                                           |
 | r2ai.prompt      | User prompt to send to LLM with `r2ai -d` |
 | r2ai.clippy      | Display chat replies using `r2clippy` instead of plain text |
 | r2ai.markdown    | Render LLM responses with the radare2 markdown colorizer (default: true) |
@@ -122,7 +123,6 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.auto.yolo | Set this to true if you don't want r2ai to ask you for approval before running commands sent by the LLM. This is **dangerous**. Recommendation: **leave this to false** unless you fully trust your LLM not to create havoc! |
 | r2ai.quiet | Show the final reply and any approval prompts in synchronous auto mode. Defaults to `true`. Set `r2ai -e quiet=false` to show intermediate replies, tool activity, and usage statistics. |
 | r2ai.debug | Log HTTP methods, endpoints with URL credentials, queries and fragments removed, and response status codes. Defaults to `false`. |
-| r2ai.http.use_files | If you get CURL argument too long error, set this to true and arguments will be stored in a file.|
 | r2ai.http.headers | Extra HTTP headers to inject in every provider request. One per line, '\n' separated, e.g. `Authorization: Bearer x\nUser-Agent: r2ai/1.0`. Defaults to `R2AI_HEADERS`. |
 
 For native Ollama chat, set the API root to a URL ending in `/api`, such as `http://localhost:11434/api`.

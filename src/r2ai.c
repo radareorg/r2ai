@@ -832,24 +832,22 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.max_tokens", "Maximum tokens for LLM responses (output/total depending on provider)");
 	r_config_set_i (core->config, "r2ai.thinking_tokens", 0);
 	r_config_desc (core->config, "r2ai.thinking_tokens", "Number of tokens reserved for internal thinking/context messages");
-	r_config_set (core->config, "r2ai.temperature", "0.01");
-	r_config_desc (core->config, "r2ai.temperature", "Sampling temperature for LLM output (0 = deterministic)");
+	r_config_set (core->config, "r2ai.temperature", "");
+	r_config_desc (core->config, "r2ai.temperature", "Sampling temperature for HTTP requests (empty uses the provider default)");
 	r_config_set_b (core->config, "r2ai.deterministic", false);
 	r_config_desc (core->config, "r2ai.deterministic", "Remove randomness from responses by forcing greedy sampling parameters (overrides r2ai.temperature)");
 	r_config_set (core->config, "r2ai.cmds", "pdc");
 	r_config_desc (core->config, "r2ai.cmds", "Default command sequence used by automation (e.g. 'pdc')");
+	r_config_set (core->config, "r2ai.hlang", "english");
+	r_config_desc (core->config, "r2ai.hlang", "Response language for templates such as -q explain");
 	r_config_set (core->config, "r2ai.lang", "C");
 	r_config_desc (core->config, "r2ai.lang", "Programming language hint used in prompts (e.g. C, C++, Rust)");
 	r_config_set_b (core->config, "r2ai.data", false);
 	r_config_desc (core->config, "r2ai.data", "Enable local data/embeddings for query context retrieval");
-	r_config_set_b (core->config, "r2ai.data.reason", false);
-	r_config_desc (core->config, "r2ai.data.reason", "Include reasoning/explanations from local data when building context");
 	r_config_set (core->config, "r2ai.data.path", "/tmp/embeds");
 	r_config_desc (core->config, "r2ai.data.path", "Path to local embeddings/text files used for context (one .txt per document)");
 	r_config_set_i (core->config, "r2ai.data.nth", 10);
 	r_config_desc (core->config, "r2ai.data.nth", "Number of top-matching documents to include from local data for context");
-	r_config_set (core->config, "r2ai.hlang", "english");
-	r_config_desc (core->config, "r2ai.hlang", "Human language for prompts/messages (e.g. english)");
 	r_config_set (
 		core->config, "r2ai.system", "You are an assistant in radare2. "
 			"Answer the user's current request directly and match the level of detail to it. "
@@ -871,8 +869,6 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.wizard", "Run the setup wizard automatically on the first interactive chat session");
 	r_config_set_b (core->config, "r2ai.markdown", true);
 	r_config_desc (core->config, "r2ai.markdown", "Render LLM responses using the radare2 markdown colorizer");
-	r_config_set_b (core->config, "r2ai.stream", false);
-	r_config_desc (core->config, "r2ai.stream", "Enable streaming responses from the LLM (true/false)");
 	r_config_set_i (core->config, "r2ai.auto.max_runs", 500);
 	r_config_desc (core->config, "r2ai.auto.max_runs", "Maximum model requests per auto-mode or async tool loop");
 	r_config_set_b (core->config, "r2ai.auto.verbose", true);
@@ -900,8 +896,6 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.http.max_retries", "Maximum number of HTTP retries for failed requests");
 	r_config_set_i (core->config, "r2ai.http.max_backoff", 30);
 	r_config_desc (core->config, "r2ai.http.max_backoff", "Maximum backoff time (seconds) between HTTP retries");
-	r_config_set_b (core->config, "r2ai.http.use_files", false);
-	r_config_desc (core->config, "r2ai.http.use_files", "Use temporary files to pass HTTP request/response payloads (true/false)");
 	char *http_headers = r_sys_getenv ("R2AI_HEADERS");
 	r_config_set (core->config, "r2ai.http.headers", r_str_get (http_headers));
 	free (http_headers);
@@ -943,7 +937,6 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r_config_rm (core->config, "r2ai.cacheck");
 	r_config_rm (core->config, "r2ai.prompt");
 	r_config_rm (core->config, "r2ai.markdown");
-	r_config_rm (core->config, "r2ai.stream");
 	r_config_rm (core->config, "r2ai.quiet");
 	r_config_rm (core->config, "r2ai.system");
 	r_config_rm (core->config, "r2ai.data");
@@ -957,7 +950,6 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r_config_rm (core->config, "r2ai.http.max_retries");
 	r_config_rm (core->config, "r2ai.http.max_backoff");
 	r_config_rm (core->config, "r2ai.http.backend");
-	r_config_rm (core->config, "r2ai.http.use_files");
 	r_config_rm (core->config, "r2ai.auto.slim");
 	r_config_rm (core->config, "r2ai.debug");
 	r_config_rm (core->config, "r2ai.async");

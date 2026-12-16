@@ -68,6 +68,10 @@ def test(cli, plugin, server, workdir):
     assert "delayed reply" in call(*socket, "-e", "http.timeout=5", "slow").stdout
     server.reply = answer("test reply")
     assert call("-Z").returncode == 2
+    assert call("-e", "stream=true", "test").returncode == 2
+    for value, deterministic, expected in [("0.37", "false", 0.37), ("0", "false", 0), ("0.4", "true", 0)]:
+        result = call("-e", f"temperature={value}", "-e", f"deterministic={deterministic}", "test")
+        assert result.returncode == 0 and abs(server.requests[-1]["temperature"] - expected) < 1e-5, result
     script = Path(workdir) / "fixture.r2"
     script.write_text("?e script_marker\n")
     result = call("-i", str(script), "-a", "hello")
