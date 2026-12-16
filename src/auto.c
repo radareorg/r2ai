@@ -260,7 +260,7 @@ R_IPI bool cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 	char *query = r2ai_auto_query (cps, user_query);
 	bool ok;
 	if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
-		char *answer = r2ai_acp_chat (cps, query, true, true);
+		char *answer = r2ai_chat (cps, query, true, true);
 		r2ai_print_response (core, answer);
 		ok = answer != NULL;
 		free (answer);

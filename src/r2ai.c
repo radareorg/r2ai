@@ -210,21 +210,26 @@ R_IPI char *r2ai_apply_offsets(const char *source, const char *answer) {
 	return r_strbuf_drain (sb);
 }
 
-R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools) {
+R_IPI char *r2ai_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools) {
 	R2AI_State *state = cps->data;
-	char *error = NULL;
-	char *context = r2ai_query_context (cps, input);
-	const char *query = context? context: input;
-	char *answer = tools
-		? r2ai_acp_auto (cps, &state->acp, query, &error)
-		: r2ai_acp_query (cps->core, keep? &state->acp: NULL, query, &error);
-	free (context);
-	if (error) {
-		R_LOG_ERROR ("%s", error);
-		free (error);
+	RList *history = keep? state->conversation: NULL;
+	char *answer;
+	if (r2ai_is_acp (r_config_get (cps->core->config, "r2ai.api"))) {
+		char *error = NULL;
+		char *context = r2ai_query_context (cps, input);
+		const char *query = context? context: input;
+		answer = tools
+			? r2ai_acp_auto (cps, &state->acp, query, &error)
+			: r2ai_acp_query (cps->core, keep? &state->acp: NULL, query, &error);
+		free (context);
+		if (error) {
+			R_LOG_ERROR ("%s", error);
+			free (error);
+		}
+	} else {
+		answer = r2ai (cps, (R2AIArgs){ .input = input, .messages = history, .dorag = true });
 	}
-	if (keep && answer) {
-		RList *history = r2ai_conversation_get (state);
+	if (history && answer) {
 		R2AI_Message user = { .role = "user", .content = (char *)input };
 		R2AI_Message assistant = { .role = "assistant", .content = answer };
 		r2ai_msgs_add (history, &user);
@@ -233,30 +238,8 @@ R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep,
 	return answer;
 }
 
-// query the llm with rag and log the error if any, returns NULL on failure
-// when r2ai.history is set the exchange is kept in the conversation (see -L, -R)
-static char *ask(RCorePluginSession *cps, const char *input, bool chat) {
-	R2AI_State *state = cps->data;
-	RConfig *config = cps->core->config;
-	bool keep = chat && r_config_get_b (config, "r2ai.history");
-	if (r2ai_is_acp (r_config_get (config, "r2ai.api"))) {
-		return r2ai_acp_chat (cps, input, keep, false);
-	}
-	RList *history = keep? r2ai_conversation_get (state): NULL;
-	char *err = NULL;
-	char *res = r2ai (cps, (R2AIArgs){ .input = input, .messages = history, .error = &err, .dorag = true });
-	if (err) {
-		R_LOG_ERROR ("%s", err);
-		free (err);
-		R_FREE (res);
-	}
-	if (history && res) {
-		R2AI_Message user = { .role = "user", .content = (char *)input };
-		R2AI_Message assistant = { .role = "assistant", .content = res };
-		r2ai_msgs_add (history, &user);
-		r2ai_msgs_add (history, &assistant);
-	}
-	return res;
+static char *ask(RCorePluginSession *cps, const char *input) {
+	return r2ai_chat (cps, input, r_config_get_b (cps->core->config, "r2ai.history"), false);
 }
 
 static void add_block(RStrBuf *sb, char *dec) {
@@ -318,7 +301,7 @@ R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool rec
 		ok = r2ai_async_query (cps, title, s, offsets) > 0;
 		free (title);
 	} else {
-		char *res = ask (cps, s, true);
+		char *res = ask (cps, s);
 		ok = res != NULL;
 		if (res) {
 			char *mapped = offsets? r2ai_apply_offsets (s, res): NULL;
@@ -396,7 +379,7 @@ static void cmd_r2ai_repl(RCorePluginSession *cps) {
 			continue;
 		}
 		r_strbuf_appendf (sb, "User: %s\n", ptr);
-		char *res = ask (cps, r_strbuf_tostring (sb), false);
+		char *res = r2ai_chat (cps, r_strbuf_get (sb), false, false);
 		if (res) {
 			r_strbuf_appendf (sb, "Assistant: %s\n", res);
 			if (r_config_get_b (core->config, "r2ai.clippy")) {
@@ -458,7 +441,7 @@ static void cmd_r2ai_i(RCorePluginSession *cps, const char *arg) {
 	const char *prompt = R_STR_ISNOTEMPTY (query)? query: "Analyze the contents of the following file:";
 	char *q = r_str_newf ("%s\n```\n%s\n```\n", prompt, s);
 	free (s);
-	char *res = ask (cps, q, true);
+	char *res = ask (cps, q);
 	free (q);
 	r2ai_print_response (core, res);
 	free (fname);
@@ -659,7 +642,7 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		if (r_config_get_b (core->config, "r2ai.async")) {
 			r2ai_async_query (cps, input, input, false);
 		} else {
-			char *res = ask (cps, input, true);
+			char *res = ask (cps, input);
 			r2ai_print_response (core, res);
 			free (res);
 		}

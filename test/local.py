@@ -43,11 +43,15 @@ def test(cli, plugin, server, workdir):
     server.status = 200
     server.reply = answer("test reply")
 
-    def call(*args):
+    def call(*args, chat=None):
         return subprocess.run([cli, "-p", "lmstudio", "-m", "fixture", "-b", url,
                                "-e", "http.max_retries=0", *args], cwd=workdir, env=env,
-                              capture_output=True, timeout=10, text=True)
+                              input=chat, capture_output=True, timeout=10, text=True)
 
+    chat = call("-e", "wizard=false", chat="query 1\n-m second\nquery 2\n-R\nquery 3\n")
+    assert chat.returncode == 0
+    assert [(r["model"], len(r["messages"])) for r in server.requests] == [
+        ("fixture", 2), ("second", 4), ("second", 2)]
     for status in (400, 429, 503):
         server.status = status
         failure = call("hello")

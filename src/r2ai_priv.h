@@ -28,7 +28,7 @@ R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd,
 	const char *input, R2AIACPCancel cancel, R2AIACPCommand command, void *user, char **error);
 R_IPI char *r2ai_acp_query(RCore *core, R2AIACP **session, const char *input, char **error);
 R_IPI char *r2ai_acp_auto(RCorePluginSession *cps, R2AIACP **session, const char *input, char **error);
-R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools);
+R_IPI char *r2ai_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools);
 R_IPI const R2AI_Tool *r2ai_r2cmd_tool(void);
 
 #define R2AI_OLLAMA_NATIVE_URL "http://localhost:11434/api"

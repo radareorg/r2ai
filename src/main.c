@@ -37,17 +37,7 @@ static void show_version() {
 	printf ("r2ai " R2AI_VERSION "\n");
 }
 
-static char *build_conversation(RList *conversation) {
-	RListIter *iter;
-	char *msg;
-	RStrBuf *sb = r_strbuf_new ("");
-	r_list_foreach (conversation, iter, msg) {
-		r_strbuf_appendf (sb, "%s\n", msg);
-	}
-	return r_strbuf_drain (sb);
-}
-
-static void r2ai_repl(RCorePluginSession *cps, const char *provider, const char *model, RList *conversation) {
+static void r2ai_repl(RCorePluginSession *cps) {
 	RCore *core = cps->core;
 	r2ai_wizard_autorun (core);
 	r_line_set_prompt (core->cons->line, "[r2ai]> ");
@@ -67,46 +57,24 @@ static void r2ai_repl(RCorePluginSession *cps, const char *provider, const char 
 				r_cons_println (core->cons, res);
 				free (res);
 			}
-		} else if (input[0] == 'q' && (!acp || !input[1])) {
+		} else if (!strcmp (input, "q")) {
 			if (r_cons_yesno (core->cons, 'y', "Do you want to quit? (Y/n)")) {
 				break;
 			}
 		} else if (input[0] == '-') {
 			cmd_r2ai (cps, input);
-		} else if (acp) {
-			char *answer = r2ai_acp_chat (cps, input, true, false);
-			r2ai_print_response (core, answer);
-			free (answer);
-			r_cons_flush (core->cons);
+		} else if (r_config_get_b (core->config, "r2ai.auto.query")) {
+			cmd_r2ai_a (cps, input);
 		} else {
-			// Send message to LLM as part of conversation
-			r_list_append (conversation, r_str_newf ("User: %s", input));
-			char *full_prompt = build_conversation (conversation);
-			char *err = NULL;
-			R2AIArgs args = {
-				.input = full_prompt,
-				.provider = provider,
-				.model = model,
-				.error = &err,
-				.dorag = true,
-};
-			char *res = r2ai (cps, args);
-			if (res) {
-				if (r_config_get_b (core->config, "r2ai.clippy")) {
-					char *cmd = r_str_newf (CLIPPY " %s", res);
-					r_core_call (core, cmd);
-					free (cmd);
-				} else {
-					r_cons_println (core->cons, res);
-				}
-				r_list_append (conversation, r_str_newf ("Assistant: %s", res));
-				free (res);
+			char *res = r2ai_chat (cps, input, true, false);
+			if (res && !acp && r_config_get_b (core->config, "r2ai.clippy")) {
+				char *cmd = r_str_newf (CLIPPY " %s", res);
+				r_core_call (core, cmd);
+				free (cmd);
+			} else {
+				r2ai_print_response (core, res);
 			}
-			if (err) {
-				r_cons_println (core->cons, err);
-				free (err);
-			}
-			free (full_prompt);
+			free (res);
 		}
 		r_cons_flush (core->cons);
 	}
@@ -126,7 +94,6 @@ int main(int argc, const char **argv) {
 	bool decompile = false;
 	bool decompile_recursive = false;
 	bool decompile_offsets = false;
-	RList *conversation = r_list_newf (free);
 	RList *queries = r_list_newf (free);
 	RList *commands = r_list_newf (free);
 	RCore *core = r_core_new ();
@@ -310,7 +277,7 @@ int main(int argc, const char **argv) {
 			}
 		}
 	} else if (!decompile && opt.ind >= argc) {
-		r2ai_repl (&cps, provider, model, conversation);
+		r2ai_repl (&cps);
 	} else {
 		// One-shot commands must finish before the core is destroyed.
 		r_config_set_b (core->config, "r2ai.async", false);
@@ -336,7 +303,6 @@ usage:
 	show_help ();
 	status = 2;
 beach:
-	r_list_free (conversation);
 	r_list_free (queries);
 	r_list_free (commands);
 	r2ai_fini (&cps);
