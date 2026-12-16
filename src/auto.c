@@ -144,7 +144,7 @@ R_IPI char *r2ai_auto_system_prompt(RCorePluginSession *cps) {
 		: r_str_newf ("%s%s", think_prefix, prompt_auto);
 }
 
-R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const char *query) {
+R_IPI char *r2ai_auto_query(RCorePluginSession *cps, const char *query) {
 	RCore *core = cps->core;
 	const char *commands = r_config_get (core->config, "r2ai.auto.init_commands");
 	char *context = NULL;
@@ -162,7 +162,7 @@ R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const c
 			char *args = pj_drain (pj);
 			R2AI_ToolResult result = execute_tool (cps, "r2cmd", args);
 			free (args);
-			if (result.edited_command && R_STR_ISNOTEMPTY (result.output)) {
+			if (result.success) {
 				context = result.output;
 				result.output = NULL;
 			}
@@ -170,12 +170,11 @@ R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const c
 		}
 	}
 	char *input = R_STR_ISNOTEMPTY (context)
-		? r_str_newf ("Current radare2 session data:\n%s\n\nUser request:\n%s", context, r_str_get (query))
-		: NULL;
-	R2AI_Message message = { .role = "user", .content = input? input: (char *)query };
-	r2ai_msgs_add (messages, &message);
-	free (input);
+		? r_str_newf ("Current radare2 address: 0x%" PFMT64x "\nCurrent radare2 session data:\n%s\n\nUser request:\n%s",
+			r_num_get (core->num, "$$"), context, query)
+		: strdup (query);
 	free (context);
+	return input;
 }
 
 static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet) {
@@ -248,54 +247,31 @@ R_API bool process_messages(RCorePluginSession *cps, RList *messages, const char
 	return false;
 }
 
-R_IPI char *r2ai_acp_auto_query(RCore *core, const char *query) {
-	if (!r_bin_cur (core->bin)) {
-		return strdup (query);
-	}
-	char *info = r2ai_cmdstr (core, "i");
-	char *input = r_str_newf ("Current radare2 address: 0x%" PFMT64x "\n%s\nUser request:\n%s",
-		r_num_get (core->num, "$$"), r_str_get (info), query);
-	free (info);
-	return input;
-}
-
 R_IPI bool cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
-	if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
-		if (r_config_get_b (core->config, "r2ai.auto.reset_on_query")) {
-			r2ai_acp_free (state->acp);
-			state->acp = NULL;
-			r2ai_msgs_clear (r2ai_conversation_get (state));
-		}
-		char *query = r2ai_acp_auto_query (core, user_query);
-		char *answer = r2ai_acp_chat (cps, query, true, true);
-		r2ai_print_response (core, answer);
-		bool ok = answer != NULL;
-		free (answer);
-		free (query);
-		return ok;
-	}
-	R_LOG_DEBUG ("cmd_r2ai_a called with query: %s", user_query);
-	// Get conversation
 	RList *messages = r2ai_conversation_get (state);
-	if (!messages) {
-		R_LOG_ERROR ("Conversation not initialized");
-		return false;
-	}
-
-	// Add user query to the conversation (no system prompt)
-	// If this is the first message in a new conversation, clear previous history
-	if (r_list_empty (messages) || r_config_get_b (core->config, "r2ai.auto.reset_on_query")) {
+	if (r_config_get_b (core->config, "r2ai.auto.reset_on_query")) {
+		r2ai_acp_free (state->acp);
+		state->acp = NULL;
 		r2ai_msgs_clear (messages);
 		R_FREE (state->cache_prefix);
 	}
-
-	r2ai_auto_add_query (cps, messages, user_query);
-
-	char *system_prompt = r2ai_auto_system_prompt (cps);
-	bool ok = process_messages (cps, messages, system_prompt, 1);
-	free (system_prompt);
+	char *query = r2ai_auto_query (cps, user_query);
+	bool ok;
+	if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
+		char *answer = r2ai_acp_chat (cps, query, true, true);
+		r2ai_print_response (core, answer);
+		ok = answer != NULL;
+		free (answer);
+	} else {
+		R2AI_Message message = { .role = "user", .content = query };
+		r2ai_msgs_add (messages, &message);
+		char *prompt = r2ai_auto_system_prompt (cps);
+		ok = process_messages (cps, messages, prompt, 1);
+		free (prompt);
+	}
+	free (query);
 	return ok;
 }
 

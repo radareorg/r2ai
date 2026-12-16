@@ -144,6 +144,10 @@ def test(cli, plugin):
         result = subprocess.run([cli, "-p", "acp", "-e", f"acp.command={command}", prompt],
                                 cwd=workdir, env=env, text=True, capture_output=True, timeout=10, check=True)
         assert result.stdout == f"test agent 1: {prompt}\n", result
+        plain = subprocess.run([cli, "-p", "acp", "-e", f"acp.command={command}", "-f", cli,
+                                "-e", "auto.init_commands=", "-e", "markdown=false", "-a", "hello"],
+                               cwd=workdir, env=env, text=True, capture_output=True, timeout=10, check=True)
+        assert "Current radare2" not in plain.stdout and plain.stdout.strip().endswith("hello"), plain
         failure = subprocess.run([cli, "-p", "acp", "-e", "acp.command=./missing-agent", prompt],
                                  cwd=workdir, env=env, text=True, capture_output=True, timeout=10)
         assert failure.returncode == 1 and "Cannot start ACP agent" in failure.stderr, failure

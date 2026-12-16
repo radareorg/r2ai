@@ -497,14 +497,10 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->provider = r_str_new (r_config_get (core->config, "r2ai.api"));
 	const bool acp = r2ai_is_acp (t->provider);
 	t->messages = history? history: r2ai_msgs_new ();
-	if (auto_mode && !acp) {
-		r2ai_auto_add_query (cps, t->messages, query);
-	} else {
-		char *context = auto_mode? r2ai_acp_auto_query (core, query): NULL;
-		R2AI_Message message = { .role = "user", .content = context? context: (char *)query };
-		r2ai_msgs_add (t->messages, &message);
-		free (context);
-	}
+	char *context = auto_mode? r2ai_auto_query (cps, query): NULL;
+	R2AI_Message message = { .role = "user", .content = context? context: (char *)query };
+	r2ai_msgs_add (t->messages, &message);
+	free (context);
 	t->cps = cps;
 	t->submit_config = core->config;
 	t->sandboxed = r_sandbox_enable (false);

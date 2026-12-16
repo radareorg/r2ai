@@ -28,7 +28,6 @@ R_IPI char *r2ai_acp_prompt(RConfig *config, R2AIACP **session, const char *cwd,
 R_IPI char *r2ai_acp_query(RCore *core, R2AIACP **session, const char *input, char **error);
 R_IPI char *r2ai_acp_auto(RCorePluginSession *cps, R2AIACP **session, const char *input, char **error);
 R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools);
-R_IPI char *r2ai_acp_auto_query(RCore *core, const char *query);
 R_IPI const R2AI_Tool *r2ai_r2cmd_tool(void);
 
 #define R2AI_OLLAMA_NATIVE_URL "http://localhost:11434/api"
@@ -106,7 +105,7 @@ R_IPI void r2ai_async_cmd(RCorePluginSession *cps, const char *input);
 R_IPI RList *r2ai_frontend_tools_parse(const char *value);
 R_IPI const R2AI_Tool *r2ai_tool_find(const RList *tools, const char *name);
 R_IPI char *r2ai_base64_decode_text(const char *encoded);
-R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const char *query);
+R_IPI char *r2ai_auto_query(RCorePluginSession *cps, const char *query);
 R_IPI R2AI_ToolResult r2ai_execute_approved_tool(RCorePluginSession *cps, const char *tool_name, const char *args, bool quiet);
 
 static inline bool r2ai_auto_is_quiet(RCore *core) {
