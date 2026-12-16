@@ -623,8 +623,19 @@ int main(int argc, char **argv) {
 	r_config_set_b (cfg, "r2ai.auto.reset_on_query", true);
 	r_config_set_b (cfg, "r2ai.async.purge", false);
 	r_config_set (cfg, "r2ai.auto.init_commands", "");
+	r_config_set_b (cfg, "r2ai.cacheck", true);
+	r_config_set_b (cfg, "r2ai.history", true);
 	cmd_r2ai (&cps, "fixture query");
 	assert (requests == 1);
+	R2AI_State *state = cps.data;
+	char *prefix = strdup (state->cache_prefix);
+	requests = 0;
+	cmd_r2ai (&cps, "next query");
+	assert (r_str_startswith (state->cache_prefix, prefix));
+	free (prefix);
+	cmd_r2ai (&cps, "-R");
+	r_config_set_b (cfg, "r2ai.history", false);
+	r_config_set_b (cfg, "r2ai.cacheck", false);
 	check_sync_auto_output (&cps);
 	requests = 0;
 	r_config_set_b (cfg, "r2ai.async", true);
@@ -689,7 +700,6 @@ int main(int argc, char **argv) {
 	assert (requests == 2);
 
 	requests = 0;
-	R2AI_State *state = cps.data;
 	const R2AI_Message *anthropic = r_list_last (state->conversation);
 	assert (!strcmp (anthropic->content, "fixture answer"));
 	assert (!strcmp (anthropic->reasoning_content, "fixture reasoning"));

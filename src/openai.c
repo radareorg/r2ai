@@ -70,7 +70,7 @@ static char *cache_prefix(const char *provider, const char *model, const char *t
 	if (len > 0 && messages[len - 1] == ']') {
 		len--;
 	}
-	r_strbuf_appendf (sb, "%zu:", len);
+	// Only the last component grows when a conversation is extended.
 	r_strbuf_append_n (sb, messages, len);
 	return r_strbuf_drain (sb);
 }
