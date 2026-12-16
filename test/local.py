@@ -21,7 +21,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.server.requests.append(request)
-        body = json.dumps(self.server.reply).encode()
+        reply = self.server.reply
+        if callable(reply):
+            reply = reply(request)
+        body = json.dumps(reply).encode()
         self.send_response(self.server.status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -101,6 +104,20 @@ def test(cli, plugin, server, workdir):
             run("r2ai -C")
             assert json.loads(run("r2ai -Lj")) == [{"role": "system", "content": "summary"}]
             run("r2ai -R")
+
+            def tools(request):
+                if request["messages"][-1]["role"] == "tool":
+                    return answer("done")
+                calls = [{"id": str(i), "type": "function", "function": {
+                    "name": "r2cmd", "arguments": json.dumps({"command": f"?e {i} # note"})}}
+                         for i in range(2)]
+                return {"choices": [{"message": {"role": "assistant", "tool_calls": calls}}]}
+
+            server.reply = tools
+            run("r2ai -e auto.yolo=true")
+            assert run("r2ai -a two calls") == "done"
+            sent = server.requests[-1]["messages"][-3]["tool_calls"]
+            assert [json.loads(c["function"]["arguments"])["command"] for c in sent] == ["?e 0", "?e 1"]
         finally:
             r2.stdin.close()
             assert r2.wait(timeout=10) == 0

@@ -108,40 +108,19 @@ static void handle_final_response_attempt(RCorePluginSession *cps, RList *messag
 	}
 }
 
-static void update_tool_call_argument(R2AI_Message *msg, const char *tool_call_id, const char *field_name, const char *field_value) {
-	R_RETURN_IF_FAIL (msg && tool_call_id && field_name && field_value);
-	if (!msg->tool_calls || r_list_empty (msg->tool_calls)) {
-		return;
-	}
-	RListIter *iter;
-	R2AI_ToolCall *tc;
-	r_list_foreach (msg->tool_calls, iter, tc) {
-		if (!tc->id || strcmp (tc->id, tool_call_id) || !tc->arguments) {
-			continue;
-		}
-		char *args_dup = strdup (tc->arguments);
-		if (!args_dup) {
-			return;
-		}
-		RJson *args_json = r_json_parse (args_dup);
-		if (!args_json) {
-			free (args_dup);
-			return;
-		}
-		RJson *field_json = (RJson *)r_json_get (args_json, field_name);
-		if (field_json && field_json->str_value) {
-			const char *orig_value = field_json->str_value;
-			field_json->str_value = field_value;
-			char *new_args = r_json_to_string (args_json);
-			field_json->str_value = orig_value;
-			if (new_args) {
-				free ((void *)tc->arguments);
-				tc->arguments = new_args;
-			}
-		}
-		r_json_free (args_json);
-		free (args_dup);
-		return;
+// Only built-in tools can be edited. Keep signed provider blocks intact.
+static void record_command(R2AI_Message *assistant, R2AI_ToolCall *call, R2AI_ToolResult *result) {
+	const char *field = !strcmp (call->name, "r2cmd")? "command": "script";
+	PJ *pj = pj_new ();
+	pj_o (pj);
+	pj_ks (pj, field, result->edited_command);
+	pj_end (pj);
+	free ((char *)call->arguments);
+	call->arguments = pj_drain (pj);
+	if (assistant->content_blocks) {
+		char *output = r_str_newf ("Executed: %s\n%s", result->edited_command, r_str_get (result->output));
+		free (result->output);
+		result->output = output;
 	}
 }
 
@@ -196,162 +175,74 @@ R_IPI void r2ai_auto_add_query(RCorePluginSession *cps, RList *messages, const c
 	free (context);
 }
 
-// Helper function to process messages and handle tool calls recursively
+static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet) {
+	R2AI_Message *assistant = r_list_last (messages);
+	bool interrupted = false;
+	RListIter *iter;
+	R2AI_ToolCall *call;
+	r_list_foreach (assistant->tool_calls, iter, call) {
+		R2AI_ToolResult result = { 0 };
+		if (!interrupted) {
+			char *args = r_str_new (call->arguments);
+			result = execute_tool (cps, call->name, args);
+			free (args);
+			if (result.edited_command) {
+				record_command (assistant, call, &result);
+			}
+			interrupted = !strcmp (r_str_get (result.output), "R2AI_SIGINT");
+		}
+		const char *output = interrupted? "<user interrupted>": r_str_get_fail (result.output, "<no output>");
+		char *hint = result.comment? r_str_newf ("HINT: %s\n%s", result.comment, output): NULL;
+		R2AI_Message reply = {
+			.role = "tool",
+			.tool_call_id = (char *)call->id,
+			.content = hint? hint: (char *)output
+		};
+		r2ai_msgs_add (messages, &reply);
+		if (!quiet) {
+			r_cons_printf (cps->core->cons, Color_GREEN "Tool result: %s" Color_RESET, reply.content);
+		}
+		free (hint);
+		r2ai_tool_result_fini (&result);
+	}
+	return !interrupted;
+}
+
 R_API void process_messages(RCorePluginSession *cps, RList *messages, const char *system_prompt, int n_run) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
-	bool interrupted = false;
 	const bool quiet = r2ai_auto_is_quiet (core);
 	const int max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
-
-	if (n_run > max_runs) {
-		R_LOG_WARN ("Max runs reached (r2ai.auto.max_runs=%d). Increase this setting to allow more model requests.", max_runs);
-		r_cons_flush (core->cons);
-		return;
-	}
-
-	const char *effective_prompt = system_prompt? system_prompt: auto_prompt_get (state);
-
-	r2ai_stats_init_run (state, n_run);
-
-	R_LOG_DEBUG ("About to call r2ai_llmcall with n_run=%d", n_run);
-	r_cons_flush (core->cons);
-
-	// Set up args for r2ai_llmcall call with tools directly
 	R2AIArgs args = {
 		.messages = messages,
 		.dorag = true,
-		.tools = r2ai_get_tools (core, cps->data), // Always send tools in auto mode
-		.system_prompt = effective_prompt
+		.system_prompt = system_prompt? system_prompt: auto_prompt_get (state)
 	};
-
-	R2AI_ChatResponse *response = r2ai_llmcall (cps, args);
-	if (!response) {
-		return;
-	}
-
-	const R2AI_Message *message = response->message;
-	const R2AI_Usage *usage = response->usage;
-
-	const bool has_tool_calls = !r_list_empty (message->tool_calls);
-
-	if ((!quiet || !has_tool_calls) && (message->content || message->reasoning_content)) {
-		print_assistant_response (core, message, quiet);
-	}
-
-	// Add the response to our messages array
-	// This creates a copy, so we can safely free the original later
-	r2ai_msgs_add (messages, message);
-
-	// Check for tool calls and process them
-	if (has_tool_calls) {
-		R_LOG_DEBUG ("Found %d tool call(s)", r_list_length (message->tool_calls));
-
-		// Process only the first tool call
-		RListIter *iter;
-		R2AI_ToolCall *tool_call;
-		int i = 0;
-		r_list_foreach (message->tool_calls, iter, tool_call) {
-
-			if (!tool_call->name || !tool_call->arguments || !tool_call->id) {
-				R_LOG_DEBUG ("Skipping invalid tool call %d", i);
-				i++;
-				continue;
-			}
-			R_LOG_DEBUG ("Processing first tool call %d: %s with args: %s", i, tool_call->name, tool_call->arguments);
-			// Don't log the full arguments which might get truncated
-			char *tool_name = strdup (tool_call->name);
-			char *tool_args = strdup (tool_call->arguments);
-			if (!tool_name || !tool_args) {
-				R_LOG_ERROR ("Failed to allocate memory for tool call");
-				free (tool_name);
-				free (tool_args);
-				continue;
-			}
-
-			char *cmd_output = NULL;
-			char *comment = NULL;
-			if (interrupted) {
-				cmd_output = strdup ("<user interrupted>");
-			} else {
-				R2AI_ToolResult tool_result = execute_tool (cps, tool_name, tool_args);
-				cmd_output = tool_result.output;
-				tool_result.output = NULL;
-				comment = tool_result.comment;
-				tool_result.comment = NULL;
-				if (tool_result.edited_command) {
-					// Update the last message's tool call arguments with the edited command
-					R2AI_Message *last_msg = r_list_get_n (messages, r_list_length (messages) - 1);
-					if (last_msg) {
-						if (!strcmp (tool_name, "r2cmd")) {
-							update_tool_call_argument (last_msg, tool_call->id, "command", tool_result.edited_command);
-						} else if (!strcmp (tool_name, "execute_js")) {
-							update_tool_call_argument (last_msg, tool_call->id, "script", tool_result.edited_command);
-						}
-					}
-				}
-				r2ai_tool_result_fini (&tool_result);
-			}
-
-			free (tool_name);
-			free (tool_args);
-			if (!cmd_output) {
-				cmd_output = strdup ("<no output>");
-			}
-			if (strcmp (cmd_output, "R2AI_SIGINT") == 0) {
-				if (!quiet) {
-					r_cons_printf (core->cons, "\n\n" Color_BOLD Color_RED "[r2ai] Processing interrupted after tool execution" Color_RESET "\n\n");
-					r_cons_flush (core->cons);
-				}
-				free (cmd_output);
-				cmd_output = strdup ("<user interrupted>");
-				interrupted = true;
-			}
-			if (comment) {
-				char *msg = r_str_newf ("HINT: %s\n%s", comment, cmd_output);
-				free (cmd_output);
-				cmd_output = msg;
-			}
-			free (comment);
-
-			// Create a tool call response message
-			R2AI_Message tool_response = {
-				.role = "tool",
-				.tool_call_id = (char *)tool_call->id,
-				.content = cmd_output
-			};
-
-			// Add the tool response to our messages array
-			r2ai_msgs_add (messages, &tool_response);
-			R_LOG_DEBUG ("Added tool response to messages: %s", cmd_output? cmd_output: "null");
-			if (!quiet) {
-				r_cons_printf (core->cons, Color_GREEN "Tool result: %s" Color_RESET, cmd_output? cmd_output: "no output");
-			}
-			free (cmd_output);
-			i++;
-#if 0
-			// Only process the first valid tool call
-			break;
-#endif
+	for (; n_run <= max_runs; n_run++) {
+		r2ai_stats_init_run (state, n_run);
+		args.tools = r2ai_get_tools (core, state);
+		R2AI_ChatResponse *response = r2ai_llmcall (cps, args);
+		if (!response) {
+			return;
 		}
-
-		r2ai_print_run_end (cps, usage, quiet);
-
-		// Check if we should continue with recursion
-		if (!interrupted) {
-			R_LOG_DEBUG ("Recursing to process_messages with n_run=%d", n_run + 1);
-			process_messages (cps, messages, effective_prompt, n_run + 1);
-		} else {
-			R_LOG_DEBUG ("Auto mode loop ending - no more tool calls or interrupted");
-			// all tool responses are in place, so the history stays well ordered
-			handle_final_response_attempt (cps, messages, effective_prompt, quiet);
+		const R2AI_Message *message = response->message;
+		bool done = r_list_empty (message->tool_calls);
+		if (!quiet || done) {
+			print_assistant_response (core, message, quiet);
 		}
-	} else {
-		r2ai_print_run_end (cps, usage, quiet);
+		r2ai_msgs_add (messages, message);
+		bool interrupted = !done && !run_tools (cps, messages, quiet);
+		r2ai_print_run_end (cps, response->usage, quiet);
+		r2ai_chat_response_free (response);
+		if (interrupted) {
+			handle_final_response_attempt (cps, messages, args.system_prompt, quiet);
+			return;
+		}
+		if (done) {
+			return;
+		}
 	}
-
-	// Free the response, including its message and usage
-	r2ai_chat_response_free (response);
+	R_LOG_WARN ("Max runs reached (r2ai.auto.max_runs=%d). Increase this setting to allow more model requests.", max_runs);
 }
 
 R_IPI char *r2ai_acp_auto_query(RCore *core, const char *query) {
