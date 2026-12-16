@@ -135,6 +135,21 @@ def test(cli, plugin, server, workdir):
             run("r2ai -e async=false")
             run("r2ai -R")
 
+            (Path(workdir) / "notes.txt").write_text("azulmarker alpha violet\n")
+            run(f"r2ai -e data.path={workdir}")
+            run("r2ai -e data=true")
+            server.reply = answer("found")
+            for mode in ["", "-a "]:
+                for background in ["false", "true"]:
+                    run(f"r2ai -e async={background}")
+                    run("r2ai " + mode + "azulmarker")
+                    run("r2ai -sa")
+                    assert "alpha violet" in server.requests[-1]["messages"][-1]["content"]
+                    assert "alpha violet" not in run("r2ai -Lj")
+                    run("r2ai -R")
+            run("r2ai -e data=false")
+            run("r2ai -e async=false")
+
             def tools(request):
                 if request["messages"][-1]["role"] == "tool":
                     return answer("done")

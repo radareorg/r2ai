@@ -213,9 +213,12 @@ R_IPI char *r2ai_apply_offsets(const char *source, const char *answer) {
 R_IPI char *r2ai_acp_chat(RCorePluginSession *cps, const char *input, bool keep, bool tools) {
 	R2AI_State *state = cps->data;
 	char *error = NULL;
+	char *context = r2ai_query_context (cps, input);
+	const char *query = context? context: input;
 	char *answer = tools
-		? r2ai_acp_auto (cps, &state->acp, input, &error)
-		: r2ai_acp_query (cps->core, keep? &state->acp: NULL, input, &error);
+		? r2ai_acp_auto (cps, &state->acp, query, &error)
+		: r2ai_acp_query (cps->core, keep? &state->acp: NULL, query, &error);
+	free (context);
 	if (error) {
 		R_LOG_ERROR ("%s", error);
 		free (error);
@@ -380,7 +383,9 @@ static void cmd_r2ai_repl(RCorePluginSession *cps) {
 		}
 		if (acp) {
 			char *error = NULL;
-			char *answer = r2ai_acp_query (core, &session, ptr, &error);
+			char *context = r2ai_query_context (cps, ptr);
+			char *answer = r2ai_acp_query (core, &session, context? context: ptr, &error);
+			free (context);
 			if (error) {
 				R_LOG_ERROR ("%s", error);
 			}

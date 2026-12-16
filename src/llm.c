@@ -133,7 +133,36 @@ R_IPI const char *r2ai_system_prompt(RCore *core, const char *sysp) {
 	return R_STR_ISNOTEMPTY (sysp)? sysp: r_config_get (core->config, "r2ai.system");
 }
 
-R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
+// Retrieve on the submitting thread. Workers only receive the resulting text.
+R_IPI char *r2ai_query_context(RCorePluginSession *cps, const char *query) {
+	RConfig *config = cps->core->config;
+	if (R_STR_ISEMPTY (query) || !r_config_get_b (config, "r2ai.data")) {
+		return NULL;
+	}
+	R2AI_State *state = cps->data;
+	if (!state->db) {
+		r2ai_refresh_embeddings (cps);
+	}
+	RVdbResultSet *rs = r_vdb_query (state->db, query, r_config_get_i (config, "r2ai.data.nth"));
+	if (!rs) {
+		return NULL;
+	}
+	RStrBuf *sb = NULL;
+	int i;
+	for (i = 0; i < rs->size; i++) {
+		if (rs->results[i].dist_sq < 2.0f) {
+			if (!sb) {
+				sb = r_strbuf_new ("");
+				r_strbuf_appendf (sb, "\n ## Query\n\n%s\n ## Context\n", query);
+			}
+			r_strbuf_appendf (sb, "- %s.\n", rs->results[i].text);
+		}
+	}
+	r_vdb_result_free (rs);
+	return sb? r_strbuf_drain (sb): NULL;
+}
+
+static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) {
 	RCore *core = cps->core;
 	char *owned_model = NULL;
 	char *owned_provider = NULL;
@@ -199,7 +228,6 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 	}
 
 	args.system_prompt = r2ai_system_prompt (core, args.system_prompt);
-	int context_pullback = -1;
 	const bool trace = r_config_get_b (core->config, "r2ai.auto.trace");
 	if (trace) {
 		trace_request (prov, &args, raw_tools);
@@ -211,54 +239,6 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 
 	owned_system_prompt = r2ai_claw_system_prompt (args.system_prompt);
 	args.system_prompt = owned_system_prompt;
-	if (!args.messages) {
-		args.messages = r2ai_msgs_new ();
-	}
-	if (args.input && args.messages && r_list_empty (args.messages)) {
-		R2AI_Message msg = { .role = "user", .content = (char *)args.input };
-		r2ai_msgs_add (args.messages, &msg);
-	}
-	// context and user message
-	if (args.input && r_config_get_b (core->config, "r2ai.data")) {
-		const int K = r_config_get_i (core->config, "r2ai.data.nth");
-		if (!state->db) {
-			state->db = r_vdb_new ();
-			r2ai_refresh_embeddings (cps);
-		}
-		/* only inject documents that share a term with the query (dist_sq < 2) */
-		RStrBuf *ctx = r_strbuf_new ("");
-		RVdbResultSet *rs = r_vdb_query (state->db, args.input, K);
-		if (rs) {
-			int i;
-			for (i = 0; i < rs->size; i++) {
-				RVdbResult *r = &rs->results[i];
-				if (r->dist_sq < 2.0f) {
-					r_strbuf_appendf (ctx, "- %s.\n", r->text);
-				}
-			}
-			r_vdb_result_free (rs);
-		}
-		if (R_STR_ISNOTEMPTY (r_strbuf_get (ctx))) {
-			RStrBuf *sb = r_strbuf_new ("");
-			r_strbuf_appendf (sb, "\n ## Query\n\n%s\n ## Context\n", args.input);
-			r_strbuf_append (sb, r_strbuf_get (ctx));
-			char *m = r_strbuf_drain (sb);
-			int last = r_list_length (args.messages) - 1;
-			R2AI_Message *last_msg = (last >= 0)? r_list_get_n (args.messages, last): NULL;
-			if (last_msg && last_msg->role && !strcmp (last_msg->role, "user")) {
-				free ((char *)last_msg->content);
-				last_msg->content = m;
-				context_pullback = last;
-			} else {
-				R2AI_Message msg = { .role = "user", .content = m };
-				context_pullback = r_list_length (args.messages);
-				r2ai_msgs_add (args.messages, &msg);
-				free (m);
-			}
-		}
-		r_strbuf_free (ctx);
-	}
-
 	args.thinking_tokens = r_config_get_i (core->config, "r2ai.thinking_tokens");
 
 	res = r2ai_send (cps, prov, args);
@@ -290,11 +270,6 @@ finish:
 			R_LOG_INFO ("r2ai request to %s returned no message", prov->name);
 		}
 	}
-	if (context_pullback != -1) {
-		R2AI_Message *msg = r_list_get_n (args.messages, context_pullback);
-		free ((char *)msg->content);
-		msg->content = strdup (args.input);
-	}
 
 cleanup:
 	if (!res && !*args.error) {
@@ -309,6 +284,25 @@ cleanup:
 	free (owned_provider);
 	free (owned_system_prompt);
 	return res;
+}
+
+R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
+	// Keep the conversation clean, including when a tool loop continues the same turn.
+	RListIter *it;
+	R2AI_Message *user;
+	r_list_foreach_prev (args.messages, it, user) {
+		if (!strcmp (r_str_get (user->role), "user")) {
+			char *original = user->content;
+			char *context = args.dorag? r2ai_query_context (cps, original): NULL;
+			user->content = context? context: (char *)r_str_get_fail (args.input, original);
+			args.input = user->content;
+			R2AI_ChatResponse *res = request_reply (cps, args);
+			user->content = original;
+			free (context);
+			return res;
+		}
+	}
+	return request_reply (cps, args);
 }
 
 R_IPI char *r2ai_get_provider_url(RCore *core, const char *provider) {

@@ -88,7 +88,7 @@ static void r2ai_repl(RCorePluginSession *cps, const char *provider, const char 
 				.provider = provider,
 				.model = model,
 				.error = &err,
-				.dorag = false,
+				.dorag = true,
 };
 			char *res = r2ai (cps, args);
 			if (res) {

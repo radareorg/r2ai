@@ -58,6 +58,7 @@ typedef struct r2ai_task_t {
 	R2AITaskState state;
 	char *title;
 	char *offset_source;
+	char *context;
 	char *system_prompt;
 	char *model;
 	char *provider;
@@ -150,6 +151,7 @@ R_IPI R2AI_ChatResponse *r2ai_rawtools_llmcall(RCorePluginSession *cps, const R2
 R_IPI char *r2ai_get_provider_url(RCore *core, const char *provider);
 R_IPI RList *r2ai_fetch_available_models(RCore *core, const char *provider);
 R_IPI void r2ai_list_providers(RCore *core, RStrBuf *sb);
+R_IPI char *r2ai_query_context(RCorePluginSession *cps, const char *query);
 R_IPI void r2ai_refresh_embeddings(RCorePluginSession *cps);
 R_API char *r2ai_apikeys_path(bool *exists);
 R_API void r2ai_apikeys_edit(RCorePluginSession *cps);

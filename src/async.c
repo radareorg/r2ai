@@ -111,6 +111,7 @@ static void task_free(R2AITask *t) {
 	free (t->worker_state.cache_prefix);
 	free (t->title);
 	free (t->offset_source);
+	free (t->context);
 	free (t->system_prompt);
 	free (t->model);
 	free (t->provider);
@@ -165,6 +166,7 @@ static R2AI_ChatResponse *run_llm_once(R2AITask *t) {
 	char *error = NULL;
 	R2AIArgs args = {
 		.messages = t->messages,
+		.input = t->context,
 		.system_prompt = t->system_prompt,
 		.model = t->model,
 		.provider = t->provider,
@@ -220,7 +222,7 @@ static RThreadFunctionRet run_acp_task(R2AITask *t) {
 	task_unlock (t);
 	const R2AI_Message *message = r_list_last (t->messages);
 	char *error = NULL;
-	char *answer = r2ai_acp_prompt (t->llm_core->config, &t->acp, t->acp_cwd, message? message->content: NULL,
+	char *answer = r2ai_acp_prompt (t->llm_core->config, &t->acp, t->acp_cwd, t->context? t->context: message->content,
 		cancel_acp, r_list_empty (t->tools)? NULL: run_acp_command, t, &error);
 	if (cancelled (t)) {
 		free (answer);
@@ -499,6 +501,7 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->messages = history? history: r2ai_msgs_new ();
 	char *context = auto_mode? r2ai_auto_query (cps, query): NULL;
 	R2AI_Message message = { .role = "user", .content = context? context: (char *)query };
+	t->context = r2ai_query_context (cps, message.content);
 	r2ai_msgs_add (t->messages, &message);
 	free (context);
 	t->cps = cps;
