@@ -415,14 +415,8 @@ static RThreadFunctionRet worker_task(RThread *th) {
 			return finish (t, R2AI_TASK_ERROR, strdup ("llm returned an invalid tool call"));
 		}
 		record_message (t, m);
-		if (!tool_loop || r_list_empty (m->tool_calls)) {
-			const bool answered = !R_STR_ISEMPTY (r_str_trim_head_ro (r_str_get (m->content)));
-			const bool wanted_tool = !r_list_empty (m->tool_calls);
+		if (r_list_empty (m->tool_calls)) {
 			r2ai_chat_response_free (res);
-			if (!answered) {
-				const char *error = wanted_tool? "model requested a tool for a query without tools": "model finished without a reply";
-				return finish (t, R2AI_TASK_ERROR, strdup (error));
-			}
 			return finish (t, R2AI_TASK_COMPLETE, NULL);
 		}
 		RListIter *iter;

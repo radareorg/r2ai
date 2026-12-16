@@ -233,32 +233,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 	const R2AI_Message *message = response->message;
 	const R2AI_Usage *usage = response->usage;
 
-	if (!message) {
-		R_LOG_ERROR ("No message in response");
-		r2ai_chat_response_free (response);
-		handle_final_response_attempt (cps, messages, effective_prompt, quiet);
-		return;
-	}
 	const bool has_tool_calls = !r_list_empty (message->tool_calls);
-
-	// Debug logging for rawtools
-	R_LOG_DEBUG ("Model response - Role: %s", message->role? message->role: "null");
-	if (message->content) {
-		R_LOG_DEBUG ("Content: %s", message->content);
-	}
-	if (message->reasoning_content) {
-		R_LOG_DEBUG ("Reasoning: %s", message->reasoning_content);
-	}
-	if (has_tool_calls) {
-		R_LOG_DEBUG ("Tool calls: %d", r_list_length (message->tool_calls));
-		RListIter *iter;
-		R2AI_ToolCall *tc;
-		int i = 0;
-		r_list_foreach (message->tool_calls, iter, tc) {
-			R_LOG_DEBUG ("Tool %d: %s - %s", i, tc->name? tc->name: "null", tc->arguments? tc->arguments: "null");
-			i++;
-		}
-	}
 
 	if ((!quiet || !has_tool_calls) && (message->content || message->reasoning_content)) {
 		print_assistant_response (core, message, quiet);
@@ -436,7 +411,7 @@ static char *log_tostring(const RList *messages, bool color) {
 	const R2AI_Message *msg;
 	R2AI_ToolCall *tc;
 	r_list_foreach (messages, iter, msg) {
-		const char *role = msg->role;
+		const char *role = r_str_get (msg->role);
 		bool tool = !strcmp (role, "tool");
 		const char *clr = !color? "": !strcmp (role, "user")? Color_GREEN: !strcmp (role, "assistant")? Color_CYAN: tool? Color_MAGENTA: Color_WHITE;
 		const char *text = R_STR_ISNOTEMPTY (msg->content)? msg->content: tool? "<no result>": "<no content>";

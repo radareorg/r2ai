@@ -263,6 +263,24 @@ R_IPI R2AI_ChatResponse *r2ai_llmcall(RCorePluginSession *cps, R2AIArgs args) {
 
 	res = r2ai_send (cps, prov, args);
 finish:
+	if (res) {
+		const R2AI_Message *m = res->message;
+		const char *error = NULL;
+		if (!m || strcmp (r_str_get (m->role), "assistant")) {
+			error = "Missing assistant message";
+		} else if (!r_list_empty (m->tool_calls)) {
+			if (r_list_empty (args.tools)) {
+				error = "model requested a tool for a query without tools";
+			}
+		} else if (R_STR_ISEMPTY (r_str_trim_head_ro (r_str_get (m->content)))) {
+			error = "model finished without a reply";
+		}
+		if (error) {
+			r2ai_chat_response_free (res);
+			res = NULL;
+			*args.error = strdup (error);
+		}
+	}
 	if (trace) {
 		const R2AI_Message *message = res? res->message: NULL;
 		if (message) {

@@ -93,6 +93,10 @@ def test(cli, plugin, server, workdir):
                 server.reply = answer(empty)
                 run("r2ai -C")
                 assert run("r2ai -Lj") == history
+            server.reply = {"choices": []}
+            run("r2ai -a invalid")
+            assert [m["role"] for m in json.loads(run("r2ai -Lj"))] == ["user", "assistant", "user"]
+            assert call("invalid").returncode == 1
             server.reply = answer("summary")
             run("r2ai -C")
             assert json.loads(run("r2ai -Lj")) == [{"role": "system", "content": "summary"}]
