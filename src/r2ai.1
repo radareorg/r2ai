@@ -59,29 +59,34 @@ Seek to an address after loading the file specified with \fB\-f\fR.
 .B \-c \fIcommand\fR
 Execute a radare2 command after loading the file. Can be used multiple times.
 .TP
-.B \-i \fIfile\fR \fIquery\fR
-Read a file and ask the LLM with the given query.
+.B \-i \fIscript\fR
+Execute a radare2 script before running commands or queries.
 .TP
-.B \-m
-Show selected model, list suggested ones, and choose one.
+.B \-m \fImodel\fR
+Select the model.
 .TP
 .B \-p \fIprovider\fR
 Set LLM provider (openai, anthropic, gemini, etc.).
 .TP
-.B \-q
-List available query prompts.
-.TP
 .B \-qj
 List available query prompts in JSON.
 .TP
-.B \-q \fIname\fR [\fIinstructions\fR]
-Run predefined prompt with optional custom instructions.
-.TP
-.B \-r
-Enter the chat REPL.
+.B \-q \fIname\fR
+Run a predefined prompt. Quote the name and extra instructions together.
 .TP
 .B \-w
 Launch the interactive setup wizard.
+.TP
+.B \fIquery\fR
+Query the selected provider. Omit the query to enter the chat REPL.
+.SH RADARE2 PLUGIN
+The following options apply to the r2ai command inside radare2.
+.TP
+.B \-i \fIfile\fR \fIquery\fR
+Read the file as text and include its contents in the question.
+.TP
+.B \-r
+Enter the chat REPL.
 .TP
 .B \-L
 Show chat logs (use -Lj for JSON).
@@ -94,9 +99,6 @@ Reset the chat conversation context.
 .TP
 .B \-Rq [\fItext\fR]
 Refresh and query embeddings (see r2ai.data).
-.TP
-.B \fIquery\fR
-Query the selected model and provider with the given query.
 .SH CONFIGURATION
 Configuration options can be set with \fBr2ai -e \fIkeyname\fR=\fIvalue\fR.
 .TP

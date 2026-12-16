@@ -7,11 +7,12 @@
 
 static void show_help() {
 	printf (
-		"Usage: r2ai [-vhdorEwK] [-p provider] [-m model] [-q query]\n"
+		"Usage: r2ai [-vahdorEwK] [-p provider] [-m model] [-q query]\n"
 		"            [-b url] [-c command] [-f file] [-s addr]\n"
 		"            [-i script] [-e var=value] [prompt]\n"
 		"  -v           Show version information\n"
 		"  -h           Show this help message\n"
+		"  -a <query>   Ask with tools in auto mode\n"
 		"  -d           Decompile current function\n"
 		"  -d <query>   Ask a question on the current function\n"
 		"  -do          Decompile current function with source offsets\n"
@@ -136,6 +137,7 @@ int main(int argc, const char **argv) {
 	const char *seekaddr = NULL;
 	const char *scriptfile = NULL;
 	bool list_queries_json = false;
+	bool auto_mode = false;
 	bool decompile = false;
 	bool decompile_recursive = false;
 	bool decompile_offsets = false;
@@ -149,23 +151,24 @@ int main(int argc, const char **argv) {
 	r2ai_init (&cps);
 
 	RGetopt opt;
-	r_getopt_init (&opt, argc, argv, "vhdorp:m:q:Eb:Kc:f:s:i:e:w");
+	r_getopt_init (&opt, argc, argv, "vahdorp:m:q:Eb:Kc:f:s:i:e:w");
 	while ((c = r_getopt_next (&opt)) != -1) {
 		switch (c) {
+		case 'a':
+			auto_mode = true;
+			break;
 		case 'd':
 			decompile = true;
 			break;
 		case 'o':
 			if (!decompile) {
-				show_help ();
-				goto beach;
+				goto usage;
 			}
 			decompile_offsets = true;
 			break;
 		case 'r':
 			if (!decompile) {
-				show_help ();
-				goto beach;
+				goto usage;
 			}
 			decompile_recursive = true;
 			break;
@@ -247,8 +250,7 @@ int main(int argc, const char **argv) {
 			show_help ();
 			goto beach;
 		default:
-			show_help ();
-			goto beach;
+			goto usage;
 		}
 	}
 
@@ -257,10 +259,8 @@ int main(int argc, const char **argv) {
 		r_cons_flush (core->cons);
 		goto beach;
 	}
-	if (decompile && decompile_offsets && decompile_recursive) {
-		r_cons_println (core->cons, "Cannot combine -do and -dr.");
-		r_cons_flush (core->cons);
-		goto beach;
+	if ((decompile_offsets && decompile_recursive) || (auto_mode && (decompile || opt.ind == argc || !r_list_empty (queries)))) {
+		goto usage;
 	}
 
 	if (baseurl) {
@@ -306,8 +306,8 @@ int main(int argc, const char **argv) {
 	if (model) {
 		r_config_set (core->config, "r2ai.model", model);
 	}
-	if (decompile) {
-		const char *dflag = decompile_offsets? "-do": (decompile_recursive? "-dr": "-d");
+	if (auto_mode || decompile) {
+		const char *dflag = auto_mode? "-a": decompile_offsets? "-do": decompile_recursive? "-dr": "-d";
 		char *query = join_argv (argc, argv, opt.ind);
 		char *dcmd = R_STR_ISNOTEMPTY (query)? r_str_newf ("%s %s", dflag, query): strdup (dflag);
 		cmd_r2ai (&cps, dcmd);
@@ -357,7 +357,10 @@ int main(int argc, const char **argv) {
 			r_cons_flush (core->cons);
 		}
 	}
-
+	goto beach;
+usage:
+	show_help ();
+	status = 2;
 beach:
 	r_list_free (conversation);
 	r_list_free (queries);

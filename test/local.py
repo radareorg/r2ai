@@ -36,6 +36,19 @@ def test(cli, plugin, server, workdir):
     server.status = 200
     server.reply = answer("test reply")
 
+    def call(*args):
+        return subprocess.run([cli, "-p", "lmstudio", "-m", "fixture", "-b", url,
+                               "-e", "http.max_retries=0", *args], cwd=workdir, env=env,
+                              capture_output=True, timeout=10, text=True)
+
+    assert call("-Z").returncode == 2
+    script = Path(workdir) / "fixture.r2"
+    script.write_text("?e script_marker\n")
+    result = call("-i", str(script), "-a", "hello")
+    assert result.returncode == 0 and "script_marker" in result.stdout, result
+    assert server.requests[-1]["tools"]
+    assert "script_marker" not in str(server.requests[-1]["messages"])
+
     with subprocess.Popen(["r2", "-NN", "-q0", "--"], cwd=workdir, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as r2:
         def run(command=None):
@@ -58,6 +71,8 @@ def test(cli, plugin, server, workdir):
             run("r2ai -m fixture")
             run("r2ai -e markdown=false")
             run("r2ai -e http.max_retries=0")
+            run(f"r2ai -i {script} hello")
+            assert "script_marker" in server.requests[-1]["messages"][-1]["content"]
             run("r2ai -e history=true")
             assert run("r2ai first") == "test reply"
             history = run("r2ai -Lj")
