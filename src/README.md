@@ -95,7 +95,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 | Setting name     | Description                                                                                    |
 |------------------|------------------------------------------------------------------------------------------------|
 | r2ai.api         | Name of the provider e.g `openai`. List possibilities with `r2ai -e r2ai.api=?`                |
-| r2ai.model       | Model name. List possibilities with `r2ai -e r2ai.model=?`                                     |
+| r2ai.model       | Explicit model override. Clear with `r2ai -e model=` to use a provider default. Check `r2ai -m` and select with `-m name` if empty. |
 | r2ai.baseurl     | Full API root for providers that support a custom URL. Include the scheme and the provider's path, such as `/v1`, `/v4`, or `/api`. r2ai appends the operation path, such as `/chat/completions`. Leave empty to use the provider default. |
 | r2ai.acp.command | Command and arguments for the ACP agent. Defaults to `pmai --acp`. |
 | r2ai.acp.timeout | Timeout in seconds for ACP session setup and for each prompt. Defaults to 300. |

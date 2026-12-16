@@ -92,6 +92,14 @@ def test(cli, plugin, server, workdir):
         try:
             run()
             run(f"L {plugin}")
+            assert run("r2ai -m") == "gpt-oss:20b"
+            run("r2ai -p anthropic")
+            assert run("r2ai -m").startswith("claude-")
+            run("r2ai -m explicit")
+            run("r2ai -p openai")
+            assert run("r2ai -m") == "explicit"
+            run("r2ai -e model=")
+            assert run("r2ai -m") == "gpt-4o-mini"
             run("r2ai -p lmstudio")
             run(f"r2ai -b {url}")
             run("r2ai -m fixture")

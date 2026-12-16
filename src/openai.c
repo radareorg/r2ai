@@ -197,7 +197,7 @@ static char *chat_api_url(const char *base_url, R2AIChatAPI api) {
 R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args) {
 	RCore *core = cps->core;
 	const char *provider_name = args.provider;
-	const char *model_name = R_STR_ISNOTEMPTY (args.model)? args.model: "gpt-4o-mini";
+	const char *model_name = args.model;
 
 	const R2AIProvider *provider_info = r2ai_get_provider (provider_name);
 	const bool is_ollama_provider = provider_info && provider_info->api_type == R2AI_API_OLLAMA;

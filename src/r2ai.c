@@ -472,7 +472,7 @@ static void cmd_r2ai_m(RCorePluginSession *cps, const char *input) {
 		return;
 	}
 	if (R_STR_ISEMPTY (input)) {
-		r_cons_printf (core->cons, "%s\n", r_config_get (core->config, "r2ai.model"));
+		r_cons_printf (core->cons, "%s\n", r2ai_model (core->config, NULL));
 	} else {
 		r_config_set (core->config, "r2ai.model", input);
 	}
@@ -816,8 +816,8 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	}
 	r_config_set_cb (core->config, "r2ai.http.backend", "auto", &cb_r2ai_http_backend); // Options: auto, libcurl, socket, system, curl, pwsh, powershell, r2curl
 	r_config_desc (core->config, "r2ai.http.backend", "HTTP backend to use (auto, libcurl, socket, system, curl, pwsh, powershell, r2curl)");
-	r_config_set_cb (core->config, "r2ai.model", R2AI_DEFAULT_MODEL, &cb_r2ai_model);
-	r_config_desc (core->config, "r2ai.model", "Model identifier for the selected provider (e.g. gpt-5-mini)");
+	r_config_set_cb (core->config, "r2ai.model", "", &cb_r2ai_model);
+	r_config_desc (core->config, "r2ai.model", "Model override (empty selects the provider default, see r2ai -m)");
 	r_config_set (core->config, "r2ai.baseurl", "");
 	r_config_desc (core->config, "r2ai.baseurl", "Full provider API root, including the scheme and any required path");
 	r_config_set (core->config, "r2ai.acp.command", "pmai --acp");

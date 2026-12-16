@@ -253,9 +253,8 @@ R_IPI R2AI_ChatResponse *r2ai_gemini(RCorePluginSession *cps, R2AIArgs args) {
 	if (!data) {
 		return NULL;
 	}
-	const char *model = strstr (r_str_get (args.model), "gemini")? args.model: R2AI_GEMINI_DEFAULT_MODEL;
 	char *base_url = r2ai_get_provider_url (core, args.provider);
-	char *url = r_str_newf ("%s/models/%s:generateContent", base_url, model);
+	char *url = r_str_newf ("%s/models/%s:generateContent", base_url, args.model);
 	free (base_url);
 	// OAuth tokens start with "ya29.", the key travels in the headers and never in the url
 	const bool oauth = r_str_startswith (args.api_key, "ya29.");

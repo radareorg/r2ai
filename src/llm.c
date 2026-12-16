@@ -40,6 +40,29 @@ R_IPI const R2AIProvider *r2ai_get_provider(const char *name) {
 	return NULL;
 }
 
+R_IPI const char *r2ai_model(RConfig *config, const char *provider) {
+	const char *chosen = r_config_get (config, "r2ai.model");
+	if (R_STR_ISNOTEMPTY (chosen)) {
+		return chosen;
+	}
+	const R2AIProvider *p = r2ai_get_provider (provider? provider: r_config_get (config, "r2ai.api"));
+	if (!p) {
+		return "";
+	}
+	switch (p->api_type) {
+	case R2AI_API_OLLAMA:
+		return R2AI_DEFAULT_MODEL;
+	case R2AI_API_GEMINI:
+	case R2AI_API_VERTEX_GEMINI:
+		return R2AI_GEMINI_DEFAULT_MODEL;
+	case R2AI_API_ANTHROPIC:
+	case R2AI_API_VERTEX_ANTHROPIC:
+		return "claude-sonnet-5-5";
+	default:
+		return !strcmp (p->name, "openai")? "gpt-4o-mini": "";
+	}
+}
+
 static bool is_vertex(const R2AIProvider *p) {
 	return p->api_type == R2AI_API_VERTEX_GEMINI || p->api_type == R2AI_API_VERTEX_ANTHROPIC;
 }
@@ -164,8 +187,6 @@ R_IPI char *r2ai_query_context(RCorePluginSession *cps, const char *query) {
 
 static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) {
 	RCore *core = cps->core;
-	char *owned_model = NULL;
-	char *owned_provider = NULL;
 	char *owned_system_prompt = NULL;
 	char *api_key = NULL;
 	R2AI_ChatResponse *res = NULL;
@@ -188,14 +209,13 @@ static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) 
 		goto cleanup;
 	}
 	R2AI_State *state = cps->data;
-	if (!args.model) {
-		const char *config_model = r_config_get (core->config, "r2ai.model");
-		owned_model = strdup (config_model? config_model: "");
-		args.model = owned_model;
+	args.provider = prov->name;
+	if (R_STR_ISEMPTY (args.model)) {
+		args.model = r2ai_model (core->config, provider);
 	}
-	if (!args.provider) {
-		owned_provider = strdup (provider);
-		args.provider = owned_provider;
+	if (R_STR_ISEMPTY (args.model)) {
+		*args.error = r_str_newf ("Select a model for %s with -m", provider);
+		goto cleanup;
 	}
 
 	if (!args.max_tokens) {
@@ -280,8 +300,6 @@ cleanup:
 		free (local_error);
 	}
 	free (api_key);
-	free (owned_model);
-	free (owned_provider);
 	free (owned_system_prompt);
 	return res;
 }

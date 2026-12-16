@@ -137,6 +137,7 @@ static inline char *r2ai_cons_editor_cancelable(RCons *cons, const char *file, c
 static inline char *r2ai_cons_editor(RCons *cons, const char *file, const char *str) {
 	return r2ai_cons_editor_cancelable (cons, file, str, NULL);
 }
+R_IPI const char *r2ai_model(RConfig *config, const char *provider);
 R_IPI const R2AIProvider *r2ai_get_provider(const char *name);
 R_IPI bool r2ai_is_generate_api(RCore *core);
 R_IPI const char *r2ai_system_prompt(RCore *core, const char *sysp);

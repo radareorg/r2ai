@@ -542,8 +542,7 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 				r_str_get (base))
 			: r_str_new (base);
 	}
-	const char *m = r_config_get (core->config, "r2ai.model");
-	t->model = m? strdup (m): NULL;
+	t->model = strdup (r2ai_model (core->config, t->provider));
 	t->max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
 	if (auto_mode || command_tool) {
 		RList *tools = r2ai_get_tools (core, cps->data);
@@ -1023,7 +1022,7 @@ static void continue_query(RCorePluginSession *cps, const char *args) {
 				}
 			}
 			free (cwd);
-		} else if (kind == R2AI_TASK_QUERY && !strcmp (r_str_get (t->model), r_str_get (r_config_get (config, "r2ai.model")))) {
+		} else if (kind == R2AI_TASK_QUERY && !strcmp (r_str_get (t->model), r2ai_model (config, t->provider))) {
 			history = r2ai_msgs_new ();
 			RListIter *iter;
 			R2AI_Message *message;
