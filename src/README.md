@@ -56,7 +56,17 @@ Usage: r2ai   [-args] [...]
 
 ## Query Prompts
 
-Query prompts are predefined templates that combine radare2 commands with structured prompts to the LLM for common reverse engineering tasks. They are stored in the `prompts/` directory as `.r2ai.md` files with YAML-style frontmatter. Legacy `.r2ai.txt` prompts are still supported.
+The `-q` command loads `.r2ai.md` files from the prompt directories. To migrate a legacy `.r2ai.txt` file, save it with the new extension, put lowercase metadata keys between `---` lines and move the prompt text below the second delimiter.
+
+For example, save this as `location.r2ai.md` in `~/.config/r2ai/prompts/` and run `r2ai -q location`. Use `r2ai -qj` to check the resolved path and parsed fields.
+
+```markdown
+---
+title: Current address
+command: s
+---
+Report the current address in decimal.
+```
 
 ### Available Prompts
 

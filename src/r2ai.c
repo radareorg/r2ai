@@ -863,7 +863,7 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 			"possible, use better variable names, take function arguments and "
 			"strings from comments like 'string:'");
 	r_config_set (core->config, "r2ai.promptdir", "~/.config/r2ai/prompts");
-	r_config_desc (core->config, "r2ai.promptdir", "Directory containing .r2ai prompt files");
+	r_config_desc (core->config, "r2ai.promptdir", "Directory containing .r2ai.md prompt files");
 	r_config_set_b (core->config, "r2ai.clippy", false);
 	r_config_desc (core->config, "r2ai.clippy", "Responses from the llm will be displayed by clippy");
 	r_config_set_b (core->config, "r2ai.wizard", true);

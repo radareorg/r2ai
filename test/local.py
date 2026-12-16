@@ -118,6 +118,13 @@ def test(cli, plugin, server, workdir):
             server.status = 200
             run(f"r2ai -i {script} hello")
             assert "script_marker" in server.requests[-1]["messages"][-1]["content"]
+            run(f"r2ai -e promptdir={workdir}")
+            (Path(workdir) / "location.r2ai.md").write_text(
+                "---\ntitle: Current address\ncommand: s\n---\nReport the current address in decimal.\n")
+            prompts = json.loads(run("r2ai -qj"))
+            assert any(p["name"] == "location" and p["valid"] for p in prompts)
+            assert run("r2ai -q location") == "test reply"
+            assert "Report the current address" in server.requests[-1]["messages"][-1]["content"]
             run("r2ai -e history=true")
             assert run("r2ai first") == "test reply"
             history = run("r2ai -Lj")
