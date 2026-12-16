@@ -336,8 +336,8 @@ static char *run_acp_command(void *user, const char *args, ut64 deadline, bool *
 			char *output = t->tool_result;
 			t->tool_result = NULL;
 			pending_clear (t);
+			*failed = t->tool_failed;
 			task_unlock (t);
-			*failed = !output || !strcmp (output, TOOL_DECLINED);
 			return output;
 		}
 		task_unlock (t);
@@ -811,8 +811,10 @@ static bool answer_wait_approve(RCorePluginSession *cps, int id, ut64 sequence, 
 		R_LOG_INFO ("r2ai async task %d | approval: %s", id, approval);
 	}
 	char *tool_output = NULL;
+	bool success = false;
 	if (approve) {
 		R2AI_ToolResult tool_result = r2ai_execute_approved_tool (cps, tool_name, tool_args, decision == R2AI_TOOL_AUTO_APPROVE);
+		success = tool_result.success;
 		tool_output = tool_result.output;
 		tool_result.output = NULL;
 		r2ai_tool_result_fini (&tool_result);
@@ -845,6 +847,7 @@ static bool answer_wait_approve(RCorePluginSession *cps, int id, ut64 sequence, 
 		} else if (!interactive) {
 			r_strbuf_append (t->output, "\nTool declined by user.\n");
 		}
+		t->tool_failed = !success;
 		resume_tool_locked (t, tool_output);
 		task_unlock (t);
 	} else {

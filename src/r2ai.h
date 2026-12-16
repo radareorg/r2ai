@@ -69,6 +69,7 @@ typedef struct {
 	char *output;
 	char *edited_command;
 	char *comment;
+	bool success;
 } R2AI_ToolResult;
 
 // Tools array management (now just RList<R2AI_Tool *>)

@@ -96,7 +96,11 @@ def agent(label):
                 invalid = mcp_request(server, "tools/call", {"name": "r2cmd", "arguments": {"command": 5}})
                 assert invalid["error"]["code"] == -32602, invalid
                 result = mcp_request(server, "tools/call", {"name": "r2cmd", "arguments": {"command": query[4:]}})["result"]
-                text = "declined" if result["isError"] else result["content"][0]["text"].strip()
+                if query == "mcp ZZZzzz":
+                    assert result["isError"] and "Invalid command" in result["content"][0]["text"], result
+                    text = "failed"
+                else:
+                    text = "declined" if result["isError"] else result["content"][0]["text"].strip()
             elif server:
                 # An auto session retained for ordinary chat must still gate tool execution per turn.
                 result = mcp_request(server, "tools/call", {"name": "r2cmd", "arguments": {"command": "s 0x555"}})
@@ -183,6 +187,7 @@ def test(cli, plugin):
                 assert run("r2ai still chatting") == "test agent 4: still chatting"
                 assert run("s") == "0x3456"
 
+                assert run("r2ai -a mcp ZZZzzz").endswith(": failed")
                 run("r2ai -e async=true")
                 run("r2ai -e async.purge=false")
                 run("r2ai -a mcp s")
@@ -199,6 +204,9 @@ def test(cli, plugin):
                 tasks = json.loads(run("r2ai -sj"))["tasks"]
                 assert tasks[-1]["response"] == "test agent 2: 0x4567", tasks
 
+                run("r2ai -a mcp ZZZzzz")
+                run("r2ai -sa")
+                assert json.loads(run("r2ai -sj"))["tasks"][-1]["response"].endswith(": failed")
                 run("r2ai -e auto.yolo=false")
                 run("r2ai -e async.r2cmd=true")
                 run("r2ai mcp s 0x5678")

@@ -726,7 +726,7 @@ static char *run_r2cmd(void *user, const char *args, ut64 deadline R_UNUSED, boo
 	state->acp_running_tool = true;
 	R2AI_ToolResult result = execute_tool (cps, "r2cmd", args);
 	state->acp_running_tool = false;
-	*failed = !result.edited_command;
+	*failed = !result.success;
 	char *output = result.output;
 	result.output = NULL;
 	r2ai_tool_result_fini (&result);

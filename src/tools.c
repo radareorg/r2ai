@@ -605,7 +605,7 @@ static char *tool_logs_to_string(const RJson *logs_json) {
 	return s;
 }
 
-static void normalize_tool_output(RCore *core, bool verbose, const char *tool_name, const char *args, R2AI_ToolResult *result) {
+static void normalize_tool_output(RCore *core, bool verbose, R2AI_ToolResult *result) {
 	if (R_STR_ISEMPTY (result->output)) {
 		free (result->output);
 		result->output = strdup ("<no output>");
@@ -638,6 +638,7 @@ static void normalize_tool_output(RCore *core, bool verbose, const char *tool_na
 			normalized = strdup ("Error occurred (no details available)");
 		}
 	} else {
+		result->success = result->edited_command != NULL;
 		const RJson *res_json = r_json_get (json, "res");
 		if (res_json && res_json->type == R_JSON_STRING) {
 			normalized = strdup (res_json->str_value);
@@ -648,18 +649,12 @@ static void normalize_tool_output(RCore *core, bool verbose, const char *tool_na
 			free (normalized);
 			normalized = tool_logs_to_string (logs_json);
 		}
-		if (!normalized && !strcmp (tool_name, "r2cmd")) {
-			normalized = strdup ("<no output>");
-		}
 		if (!normalized) {
 			normalized = strdup ("<no output>");
 		}
 	}
 	r_json_free (json);
 
-	if (!normalized) {
-		normalized = r_str_newf ("Error running tool: Unknown error\nCommand: %s", args);
-	}
 	free (result->output);
 	result->output = normalized;
 
@@ -717,7 +712,7 @@ static R2AI_ToolResult execute_tool_internal(RCorePluginSession *cps, const char
 		result.output = strdup ("{ \"res\":\"Unknown or disabled tool\" }");
 	}
 	r_json_free (args_json);
-	normalize_tool_output (core, verbose, tool_name, args, &result);
+	normalize_tool_output (core, verbose, &result);
 	if (trace) {
 		const char *approval = "not reached";
 		if (!strcmp (r_str_get (result.output), "R2AI_SIGINT")) {
