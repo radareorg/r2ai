@@ -48,7 +48,12 @@ def test(cli, plugin, server, workdir):
         server.status = status
         failure = call("hello")
         assert failure.returncode == 1 and f"lmstudio API error {status}" in failure.stderr, failure
+    decompile = ("-e", "async=true", "-e", "cmds=?e test", "-d")
+    assert call(*decompile).returncode == 1
+    assert call("-a", "fail").returncode == 1
     server.status = 200
+    result = call(*decompile)
+    assert result.returncode == 0 and "test reply" in result.stdout, result
     assert call("-Z").returncode == 2
     script = Path(workdir) / "fixture.r2"
     script.write_text("?e script_marker\n")

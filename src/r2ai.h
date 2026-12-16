@@ -260,7 +260,8 @@ R_IPI R2AI_ChatResponse *r2ai_openai(RCorePluginSession *cps, R2AIArgs args);
 R_IPI R2AI_ChatResponse *r2ai_gemini(RCorePluginSession *cps, R2AIArgs args);
 
 // auto mode
-R_IPI void cmd_r2ai_a(RCorePluginSession *cps, const char *user_query);
+R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, bool recursive, bool offsets);
+R_IPI bool cmd_r2ai_a(RCorePluginSession *cps, const char *user_query);
 R_IPI char *r2ai_auto_system_prompt(RCorePluginSession *cps);
 R_IPI void r2ai_print_response(RCore *core, const char *text);
 // R_API char *r2ai(RCore *core, R2AI_State *state, R2AIArgs args);
@@ -278,13 +279,13 @@ R_IPI void cmd_r2ai_lr(RCorePluginSession *cps);
 /**
  * Process messages through LLM and handle tool calls recursively
  */
-R_API void process_messages(RCorePluginSession *cps, RList *messages, const char *system_prompt, int n_run);
+R_API bool process_messages(RCorePluginSession *cps, RList *messages, const char *system_prompt, int n_run);
 
 // json helpers that must be moved into r2
 R_API char *r_json_to_string(const RJson *json);
 
 // commands
-R_API void r2ai_cmd_q(RCorePluginSession *cps, const char *input);
+R_API bool r2ai_cmd_q(RCorePluginSession *cps, const char *input);
 R_API void r2ai_cmd_qj(RCorePluginSession *cps, const char *input);
 R_API char *find_prompt_file(RList *search_dirs, const char *name);
 R_API R2AIPrompt *parse_prompt_file(const char *filepath);

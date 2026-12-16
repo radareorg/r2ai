@@ -37,21 +37,6 @@ static void show_version() {
 	printf ("r2ai " R2AI_VERSION "\n");
 }
 
-static char *join_argv(int argc, const char **argv, int start) {
-	if (start >= argc) {
-		return strdup ("");
-	}
-	int i;
-	RStrBuf *sb = r_strbuf_new ("");
-	for (i = start; i < argc; i++) {
-		if (i > start) {
-			r_strbuf_append (sb, " ");
-		}
-		r_strbuf_append (sb, argv[i]);
-	}
-	return r_strbuf_drain (sb);
-}
-
 static char *build_conversation(RList *conversation) {
 	RListIter *iter;
 	char *msg;
@@ -297,63 +282,43 @@ int main(int argc, const char **argv) {
 			}
 		}
 	}
-	r_config_set_b (core->config, "r2ai.utf8", false);
 	r_config_set_b (core->config, "r2ai.clippy", true);
 	if (provider) {
 		r_config_set (core->config, "r2ai.api", provider);
 	}
-	const bool acp = r2ai_is_acp (r_config_get (core->config, "r2ai.api"));
 	if (model) {
 		r_config_set (core->config, "r2ai.model", model);
 	}
-	if (auto_mode || decompile) {
-		const char *dflag = auto_mode? "-a": decompile_offsets? "-do": decompile_recursive? "-dr": "-d";
-		char *query = join_argv (argc, argv, opt.ind);
-		char *dcmd = R_STR_ISNOTEMPTY (query)? r_str_newf ("%s %s", dflag, query): strdup (dflag);
-		cmd_r2ai (&cps, dcmd);
-		if (acp && r_config_get_b (core->config, "r2ai.async")) {
-			r2ai_async_cmd (&cps, "a");
-			r2ai_async_cmd (&cps, "qq");
-		}
-		r_cons_flush (core->cons);
-		free (dcmd);
-		free (query);
-		goto beach;
-	}
-
-	// Process queries if any
-	if (!r_list_empty (queries)) {
+	if (!auto_mode && !decompile && !r_list_empty (queries)) {
 		RListIter *iter;
 		char *query;
 		r_list_foreach (queries, iter, query) {
-			r2ai_cmd_q (&cps, query);
+			if (!r2ai_cmd_q (&cps, query)) {
+				status = 1;
+			}
 		}
+	} else if (!decompile && opt.ind >= argc) {
+		r2ai_repl (&cps, provider, model, conversation);
 	} else {
-		if (opt.ind >= argc) {
-			r2ai_repl (&cps, provider, model, conversation);
+		// One-shot commands must finish before the core is destroyed.
+		r_config_set_b (core->config, "r2ai.async", false);
+		char *prompt = opt.ind < argc? r_str_array_join (argv + opt.ind, argc - opt.ind, " "): NULL;
+		if (decompile) {
+			status = !cmd_r2ai_d (&cps, r_str_get (prompt), decompile_recursive, decompile_offsets);
+		} else if (auto_mode || r_config_get_b (core->config, "r2ai.auto.query")) {
+			status = !cmd_r2ai_a (&cps, prompt);
 		} else {
-			char *prompt = join_argv (argc, argv, opt.ind);
-			char *err = NULL;
-			R2AIArgs args = {
-				.input = prompt,
-				.provider = provider,
-				.model = model,
-				.error = &err,
-				.dorag = false,
-};
-			char *res = r2ai (&cps, args);
+			char *res = r2ai (&cps, (R2AIArgs){ .input = prompt, .dorag = true });
 			if (res) {
 				r_cons_println (core->cons, res);
 			} else {
-				R_LOG_ERROR ("%s", err? err: "No reply");
 				status = 1;
 			}
 			free (res);
-			free (err);
-			free (prompt);
-			r_cons_flush (core->cons);
 		}
+		free (prompt);
 	}
+	r_cons_flush (core->cons);
 	goto beach;
 usage:
 	show_help ();

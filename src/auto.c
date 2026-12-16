@@ -80,7 +80,7 @@ static void print_assistant_response(RCore *core, const R2AI_Message *message, b
 }
 
 // Helper function to handle final response attempt without tools
-static void handle_final_response_attempt(RCorePluginSession *cps, RList *messages, const char *effective_prompt, bool quiet) {
+static bool handle_final_response_attempt(RCorePluginSession *cps, RList *messages, const char *effective_prompt, bool quiet) {
 	RCore *core = cps->core;
 	if (r_cons_yesno (core->cons, 1, "Try to produce response without tool calling with collected information? (Y/n)")) {
 		char *final_system_prompt = r_str_newf ("%s\n\nIMPORTANT: Do not use any tools. Provide a direct answer based on the collected information.", effective_prompt);
@@ -100,11 +100,14 @@ static void handle_final_response_attempt(RCorePluginSession *cps, RList *messag
 			// Add final response to messages for completeness
 			r2ai_msgs_add (messages, final_msg);
 		}
+		bool ok = final_response != NULL;
 		r2ai_chat_response_free (final_response);
 		free (final_system_prompt);
+		return ok;
 	} else {
 		r_cons_printf (core->cons, "Auto mode interrupted without final response.\n");
 		r_cons_flush (core->cons);
+		return false;
 	}
 }
 
@@ -208,7 +211,7 @@ static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet) {
 	return !interrupted;
 }
 
-R_API void process_messages(RCorePluginSession *cps, RList *messages, const char *system_prompt, int n_run) {
+R_API bool process_messages(RCorePluginSession *cps, RList *messages, const char *system_prompt, int n_run) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
 	const bool quiet = r2ai_auto_is_quiet (core);
@@ -223,7 +226,7 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 		args.tools = r2ai_get_tools (core, state);
 		R2AI_ChatResponse *response = r2ai_llmcall (cps, args);
 		if (!response) {
-			return;
+			return false;
 		}
 		const R2AI_Message *message = response->message;
 		bool done = r_list_empty (message->tool_calls);
@@ -235,14 +238,14 @@ R_API void process_messages(RCorePluginSession *cps, RList *messages, const char
 		r2ai_print_run_end (cps, response->usage, quiet);
 		r2ai_chat_response_free (response);
 		if (interrupted) {
-			handle_final_response_attempt (cps, messages, args.system_prompt, quiet);
-			return;
+			return handle_final_response_attempt (cps, messages, args.system_prompt, quiet);
 		}
 		if (done) {
-			return;
+			return true;
 		}
 	}
 	R_LOG_WARN ("Max runs reached (r2ai.auto.max_runs=%d). Increase this setting to allow more model requests.", max_runs);
+	return false;
 }
 
 R_IPI char *r2ai_acp_auto_query(RCore *core, const char *query) {
@@ -256,7 +259,7 @@ R_IPI char *r2ai_acp_auto_query(RCore *core, const char *query) {
 	return input;
 }
 
-R_IPI void cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
+R_IPI bool cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 	RCore *core = cps->core;
 	R2AI_State *state = cps->data;
 	if (r2ai_is_acp (r_config_get (core->config, "r2ai.api"))) {
@@ -268,16 +271,17 @@ R_IPI void cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 		char *query = r2ai_acp_auto_query (core, user_query);
 		char *answer = r2ai_acp_chat (cps, query, true, true);
 		r2ai_print_response (core, answer);
+		bool ok = answer != NULL;
 		free (answer);
 		free (query);
-		return;
+		return ok;
 	}
 	R_LOG_DEBUG ("cmd_r2ai_a called with query: %s", user_query);
 	// Get conversation
 	RList *messages = r2ai_conversation_get (state);
 	if (!messages) {
 		R_LOG_ERROR ("Conversation not initialized");
-		return;
+		return false;
 	}
 
 	// Add user query to the conversation (no system prompt)
@@ -290,8 +294,9 @@ R_IPI void cmd_r2ai_a(RCorePluginSession *cps, const char *user_query) {
 	r2ai_auto_add_query (cps, messages, user_query);
 
 	char *system_prompt = r2ai_auto_system_prompt (cps);
-	process_messages (cps, messages, system_prompt, 1);
+	bool ok = process_messages (cps, messages, system_prompt, 1);
 	free (system_prompt);
+	return ok;
 }
 
 static char *log_tostring(const RList *messages, bool color) {

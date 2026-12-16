@@ -325,12 +325,13 @@ R_API void r2ai_cmd_qj(RCorePluginSession *cps, const char *input) {
 	r_list_free (search_dirs);
 }
 
-R_API void r2ai_cmd_q(RCorePluginSession *cps, const char *input) {
+R_API bool r2ai_cmd_q(RCorePluginSession *cps, const char *input) {
 	RCore *core = cps->core;
 	RList *search_dirs = prompt_search_dirs_or_warn (core);
 	if (!search_dirs) {
-		return;
+		return false;
 	}
+	bool ok = true;
 	if (!input || !*input) {
 		prompt_list (core, search_dirs, false);
 	} else {
@@ -347,7 +348,7 @@ R_API void r2ai_cmd_q(RCorePluginSession *cps, const char *input) {
 			R_LOG_ERROR ("Cannot find prompt file: %s.r2ai.md", name);
 			r_list_free (search_dirs);
 			free (name);
-			return;
+			return false;
 		}
 		R2AIPrompt *prompt = parse_prompt_file (filepath);
 		if (!prompt) {
@@ -355,7 +356,7 @@ R_API void r2ai_cmd_q(RCorePluginSession *cps, const char *input) {
 			free (filepath);
 			r_list_free (search_dirs);
 			free (name);
-			return;
+			return false;
 		}
 		if (!prompt->command) {
 			R_LOG_WARN ("Prompt %s is missing required Command directive", name);
@@ -382,7 +383,7 @@ R_API void r2ai_cmd_q(RCorePluginSession *cps, const char *input) {
 				free (cmd_output);
 				free (name);
 				r_list_free (search_dirs);
-				return;
+				return false;
 			} else {
 				use_prompt = prompt->if_empty;
 			}
@@ -402,6 +403,7 @@ R_API void r2ai_cmd_q(RCorePluginSession *cps, const char *input) {
 		// now send to LLM
 		char *error = NULL;
 		char *res = r2ai (cps, (R2AIArgs){ .input = final_prompt, .model = prompt->model, .provider = prompt->provider, .error = &error, .dorag = true });
+		ok = res != NULL;
 		if (error) {
 			R_LOG_ERROR ("%s", error);
 			free (error);
@@ -414,6 +416,7 @@ R_API void r2ai_cmd_q(RCorePluginSession *cps, const char *input) {
 		free (name);
 	}
 	r_list_free (search_dirs);
+	return ok;
 }
 
 R_API char *r2ai_load_prompt_text(RCore *core, const char *name) {

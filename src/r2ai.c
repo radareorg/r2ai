@@ -263,7 +263,7 @@ static void add_block(RStrBuf *sb, char *dec, RList *offsets, int *width) {
 	free (dec);
 }
 
-static void cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool recursive, const bool offsets) {
+R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool recursive, const bool offsets) {
 	RCore *core = cps->core;
 	const char *lang = r_config_get (core->config, "r2ai.lang");
 	RStrBuf *sb = r_strbuf_new (R_STR_ISNOTEMPTY (input)? input: r_config_get (core->config, "r2ai.prompt"));
@@ -313,13 +313,15 @@ static void cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool re
 	r_list_free (refslist);
 	free (refs);
 	char *s = r_strbuf_drain (sb);
+	bool ok;
 	if (r_config_get_b (core->config, "r2ai.async")) {
 		const char *q = r_str_get (input);
 		char *title = r_str_newf ("-d%s%s%s%s", recursive? "r": "", offsets? "o": "", *q? " ": "", q);
-		r2ai_async_query (cps, title, s, NULL);
+		ok = r2ai_async_query (cps, title, s, NULL) > 0;
 		free (title);
 	} else {
 		char *res = ask (cps, s, true);
+		ok = res != NULL;
 		if (res && offsets) {
 			char *ores = R_STR_ISNOTEMPTY (res)
 				? r2ai_apply_offsets (res, offsetslist, offset_width)
@@ -338,6 +340,7 @@ static void cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool re
 	r_list_free (offsetslist);
 	r_list_free (cmdslist);
 	free (cmds);
+	return ok;
 }
 
 R_IPI void r2ai_print_response(RCore *core, const char *text) {
