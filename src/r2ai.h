@@ -197,7 +197,7 @@ R_API void r2ai_msgs_free(RList *msgs);
 R_API void r2ai_message_free(R2AI_Message *msg);
 R_IPI void r2ai_chat_response_free(R2AI_ChatResponse *res);
 R_API void r2ai_message_fini(R2AI_Message *msg);
-R_API void r2ai_delete_last_messages(RList *messages, int n);
+R_API int r2ai_delete_last_messages(RList *messages, int n);
 
 // tools
 R_API RList *r2ai_get_tools(RCore *core, R2AI_State *state);

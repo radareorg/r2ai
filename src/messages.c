@@ -357,25 +357,21 @@ R_API char *r2ai_msgs_to_anthropic_json(const RList *msgs) {
 	return result;
 }
 
-// Function to delete the last N messages from conversation history
-R_API void r2ai_delete_last_messages(RList *messages, int n) {
-	if (!messages || r_list_length (messages) == 0) {
-		return;
-	}
-
-	// If n is not specified or invalid, default to deleting the last message
-	if (n <= 0) {
-		n = 1;
-	}
-
-	// Make sure we don't try to delete more messages than exist
+R_API int r2ai_delete_last_messages(RList *messages, int n) {
 	int len = r_list_length (messages);
-	if (n > len) {
-		n = len;
+	n = R_MIN (len, R_MAX (1, n));
+	if (!n) {
+		return 0;
 	}
-
-	// Pop the last n messages
-	for (int i = 0; i < n; i++) {
-		r_list_pop (messages);
+	// A cut before a tool result would leave a call without its answer.
+	const R2AI_Message *first = r_list_get_n (messages, len - n);
+	if (!strcmp (r_str_get (first->role), "tool")) {
+		R_LOG_ERROR ("Cannot split a tool exchange. Include its assistant message in the deletion");
+		return 0;
 	}
+	int i;
+	for (i = 0; i < n; i++) {
+		r_list_delete (messages, messages->tail);
+	}
+	return n;
 }

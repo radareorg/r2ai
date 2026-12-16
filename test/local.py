@@ -123,6 +123,11 @@ def test(cli, plugin, server, workdir):
             assert run("r2ai -a two calls") == "done"
             sent = server.requests[-1]["messages"][-3]["tool_calls"]
             assert [json.loads(c["function"]["arguments"])["command"] for c in sent] == ["?e 0", "?e 1"]
+            history = run("r2ai -Lj")
+            run("r2ai -L-2")
+            assert run("r2ai -Lj") == history
+            assert "Deleted 4 messages" in run("r2ai -L-4")
+            assert "Deleted 1 message" in run("r2ai -L-20")
         finally:
             r2.stdin.close()
             assert r2.wait(timeout=10) == 0

@@ -609,8 +609,10 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		if (!messages || r_list_empty (messages)) {
 			r_cons_printf (core->cons, "No conversation history available\n");
 		} else {
-			r2ai_delete_last_messages (messages, N);
-			r_cons_printf (core->cons, "Deleted %d message%s from chat history\n", N > 0? N: 1, (N > 0 && N != 1)? "s": "");
+			int count = r2ai_delete_last_messages (messages, N);
+			if (count) {
+				r_cons_printf (core->cons, "Deleted %d message%s from chat history\n", count, count == 1? "": "s");
+			}
 		}
 	} else if (r_str_startswith (input, "-C")) {
 		cmd_r2ai_c (cps);
