@@ -76,7 +76,8 @@ static const char *final_reply(void) {
 	case OLLAMA_CHAT:
 		return "{\"message\":{\"role\":\"assistant\",\"content\":\"fixture answer\"}}";
 	case ANTHROPIC_CHAT:
-		return "{\"content\":[{\"type\":\"text\",\"text\":\"fixture answer\"}]}";
+		return "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"fixture reasoning\",\"signature\":\"sig\"},"
+			"{\"type\":\"text\",\"text\":\"fixture answer\"}]}";
 	case GEMINI_CHAT:
 		return "{\"candidates\":[{\"content\":{\"parts\":["
 			"{\"text\":\"fixture reasoning\",\"thought\":true},{\"text\":\"fixture \"},{\"text\":\"answer\"}]}}]}";
@@ -689,6 +690,10 @@ int main(int argc, char **argv) {
 
 	requests = 0;
 	R2AI_State *state = cps.data;
+	const R2AI_Message *anthropic = r_list_last (state->conversation);
+	assert (!strcmp (anthropic->content, "fixture answer"));
+	assert (!strcmp (anthropic->reasoning_content, "fixture reasoning"));
+	assert (r_list_length (anthropic->content_blocks) == 2);
 	state->vertex_token = strdup ("fixture");
 	state->vertex_token_expiry = UT64_MAX;
 	r_sys_setenv ("GOOGLE_CLOUD_PROJECT", "fixture");

@@ -87,7 +87,9 @@ static void parse_block(R2AI_ContentBlock *b, const RJson *item, R2AI_Message *m
 		b->data = jstr (item, "data");
 		b->thinking = jstr (item, "thinking");
 		b->signature = jstr (item, "signature");
-		r_strbuf_appendf (sb, "\n" Color_GRAY "<thinking>\n%s\n</thinking>" Color_RESET "\n", r_str_get (b->thinking));
+		if (b->thinking) {
+			msg->reasoning_content = r_str_append (msg->reasoning_content, b->thinking);
+		}
 	}
 }
 
