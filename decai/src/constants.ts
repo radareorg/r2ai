@@ -28,8 +28,17 @@ These are the most recommended models for decompiling in local:
 * hhao/qwen2.5-coder-tools:latest (18GB of ram)
 * hhao/qwen2.5-coder-tools:32b (24GB of ram required)
 
+## OpenAI-compatible servers
+
+Use 'api=openapi' (alias 'vllm') to connect without sending OPENAI_API_KEY.
+
+[0x00000000]> decai -e api=openapi
+[0x00000000]> decai -e baseurl=http://127.0.0.1:8000/v1
+[0x00000000]> decai -e model=?
+[0x00000000]> decai -e model=<model ID from the list>
+
 ## Common Options
-* 'decai -e baseurl=<url>' override default host and port for API endpoint (e.g., 'http://localhost:11434')
+* 'decai -e baseurl=<url>' set the full API root, including /v1 for OpenAI-compatible servers and Anthropic
 * 'decai -e apitype=chat|generate' choose the Ollama API endpoint (default: chat)
 * 'decai -e headers=Authorization: Bearer ...\\nUser-Agent: curl/8.7.1' add or override HTTP headers
 * "export DECAI_HEADERS='Authorization: Bearer ...\\nUser-Agent: curl/8.7.1'" set extra headers from the environment

@@ -6,7 +6,6 @@ import {
   GeminiPayload,
   HttpResponse,
   ModelDataEntry,
-  OllamaModelEntry,
   OllamaPayload,
   ProviderConfig,
   ProviderRegistry,
@@ -99,20 +98,6 @@ function buildAuthHeaders(
   }
 }
 
-function listDataModels(
-  url: string,
-  headers: string[],
-  mapper: (model: ModelDataEntry) => string,
-): string {
-  const response = httpGet(url, headers);
-  const error = getErrorMessage(response.error);
-  if (error) {
-    console.error(error);
-    return "error invalid response";
-  }
-  return response.data?.map(mapper).join("\n") || "";
-}
-
 function uniqueBy<T>(items: T[], getKey: (item: T) => string): T[] {
   const seen = new Set<string>();
   return items.filter((item) => {
@@ -136,47 +121,23 @@ function getProviderRequest(provider: ProviderConfig): {
   };
 }
 
-function listV1Models(provider: ProviderConfig): string {
-  const { baseUrl, headers } = getProviderRequest(provider);
-  const url = joinUrl(baseUrl, "v1/models");
-  return listDataModels(url, headers, (model) => model.id);
-}
-
-function listOllamaModels(provider: ProviderConfig): string {
-  const { baseUrl, headers } = getProviderRequest(provider);
-  const response = httpGet(joinUrl(baseUrl, "api/tags"), headers);
-  const error = getErrorMessage(response.error);
-  if (error) {
-    console.error(error);
-    return "error invalid response";
-  }
-  return response.models?.map((model: OllamaModelEntry) => model.name).join(
-    "\n",
-  ) || "";
-}
-
-function listMistralModels(provider: ProviderConfig): string {
-  const { baseUrl, headers } = getProviderRequest(provider);
-  const response = httpGet(joinUrl(baseUrl, "v1/models"), headers);
-  if (response.data) {
-    return uniqueBy(response.data, (model) => model.name || model.id)
-      .map((model) =>
-        [
-          padRight(model.name || model.id, 30),
-          padRight("" + (model.max_context_length || ""), 10),
-          model.description || "",
-        ].join(" ")
-      )
-      .join("\n");
-  }
-  return "";
+function formatMistralModels(models: ModelDataEntry[]): string {
+  return uniqueBy(models, (model) => model.name || model.id)
+    .map((model) =>
+      [
+        padRight(model.name || model.id, 30),
+        padRight("" + (model.max_context_length || ""), 10),
+        model.description || "",
+      ].join(" ")
+    )
+    .join("\n");
 }
 
 const providerRuntimes: Record<ApiStyle, ProviderRuntime> = {
   openai: {
     buildPayload: (model, query) => ({
       stream: false,
-      model,
+      model: model || undefined,
       messages: [{ role: "user", content: query }],
     }),
     parseResponse: (response) => {
@@ -188,7 +149,7 @@ const providerRuntimes: Record<ApiStyle, ProviderRuntime> = {
       }
       throw new Error("Invalid response format");
     },
-    buildUrl: (baseUrl) => joinUrl(baseUrl, "v1/chat/completions"),
+    buildUrl: (baseUrl) => joinUrl(baseUrl, "chat/completions"),
   },
   anthropic: {
     buildPayload: (model, query) => {
@@ -223,7 +184,7 @@ const providerRuntimes: Record<ApiStyle, ProviderRuntime> = {
       }
       throw new Error("Invalid response format");
     },
-    buildUrl: (baseUrl) => joinUrl(baseUrl, "v1/messages"),
+    buildUrl: (baseUrl) => joinUrl(baseUrl, "messages"),
   },
   ollama: {
     buildPayload: (model, query) => {
@@ -320,30 +281,35 @@ const providerRuntimes: Record<ApiStyle, ProviderRuntime> = {
   },
 };
 
-export const providerRegistry: ProviderRegistry = {
-  anthropic: {
-    defaultModel: "claude-sonnet-5-5",
-    defaultBaseUrl: "https://api.anthropic.com",
-    authKey: "ANTHROPIC_API_KEY",
-    keyName: "anthropic",
-    authStyle: "anthropic",
-    apiStyle: "anthropic",
-  },
-  claude: {
-    defaultModel: "claude-sonnet-5-5",
-    defaultBaseUrl: "https://api.anthropic.com",
-    authKey: "ANTHROPIC_API_KEY",
-    keyName: "claude",
-    authStyle: "anthropic",
-    apiStyle: "anthropic",
-  },
-  openai: {
-    defaultModel: "gpt-4o-mini",
-    defaultBaseUrl: "https://api.openai.com",
-    authKey: "OPENAI_API_KEY",
-    authStyle: "bearer",
+function openAIProvider(
+  defaultBaseUrl: string,
+  defaultModel = "",
+  authKey?: string,
+): ProviderConfig {
+  return {
     apiStyle: "openai",
-  },
+    defaultBaseUrl,
+    defaultModel,
+    authKey,
+    authStyle: authKey ? "bearer" : "none",
+  };
+}
+
+const openapi = openAIProvider("http://127.0.0.1:8000/v1");
+const anthropic: ProviderConfig = {
+  defaultModel: "claude-sonnet-5-5",
+  defaultBaseUrl: "https://api.anthropic.com/v1",
+  authKey: "ANTHROPIC_API_KEY",
+  authStyle: "anthropic",
+  apiStyle: "anthropic",
+};
+
+export const providerRegistry: ProviderRegistry = {
+  anthropic,
+  claude: { ...anthropic, keyName: "claude" },
+  openai: openAIProvider("https://api.openai.com/v1", "gpt-4o-mini", "OPENAI_API_KEY"),
+  openapi,
+  vllm: openapi,
   ollama: {
     defaultModel: "qwen2.5-coder:latest",
     defaultBaseUrl: "http://localhost:11434",
@@ -359,12 +325,8 @@ export const providerRegistry: ProviderRegistry = {
     apiStyle: "ollama",
   },
   zen: {
-    defaultModel: "big-pickle",
-    defaultBaseUrl: "https://opencode.ai/zen",
-    authKey: "OPENCODE_API_KEY",
+    ...openAIProvider("https://opencode.ai/zen/v1", "big-pickle", "OPENCODE_API_KEY"),
     keyName: "zen",
-    authStyle: "bearer",
-    apiStyle: "openai",
     hardcodedModels: ["big-pickle", "glm-5", "kimi-k2.5"],
   },
   gemini: {
@@ -381,49 +343,18 @@ export const providerRegistry: ProviderRegistry = {
       "gemini-2.5-flash-lite",
     ],
   },
-  mistral: {
-    defaultModel: "codestral-latest",
-    defaultBaseUrl: "https://api.mistral.ai",
-    authKey: "MISTRAL_API_KEY",
-    authStyle: "bearer",
-    apiStyle: "openai",
-  },
+  mistral: openAIProvider("https://api.mistral.ai/v1", "codestral-latest", "MISTRAL_API_KEY"),
   xai: {
-    defaultModel: "grok-beta",
-    defaultBaseUrl: "https://api.x.ai",
-    authKey: "XAI_API_KEY",
-    authStyle: "bearer",
-    apiStyle: "openai",
+    ...openAIProvider("https://api.x.ai/v1", "grok-beta", "XAI_API_KEY"),
     hardcodedModels: ["grok-2", "grok-beta"],
   },
-  lmstudio: {
-    defaultModel: "local-model",
-    defaultBaseUrl: "http://127.0.0.1:1234",
-    authStyle: "none",
-    apiStyle: "openai",
-  },
+  lmstudio: openAIProvider("http://127.0.0.1:1234/v1", "local-model"),
   deepseek: {
-    defaultModel: "deepseek-coder",
-    defaultBaseUrl: "https://api.deepseek.com",
-    authKey: "DEEPSEEK_API_KEY",
-    authStyle: "bearer",
-    apiStyle: "openai",
+    ...openAIProvider("https://api.deepseek.com/v1", "deepseek-coder", "DEEPSEEK_API_KEY"),
     hardcodedModels: ["deepseek-coder", "deepseek-chat"],
   },
-  openrouter: {
-    defaultModel: "openai/gpt-4o-mini",
-    defaultBaseUrl: "https://openrouter.ai/api",
-    authKey: "OPENROUTER_API_KEY",
-    authStyle: "bearer",
-    apiStyle: "openai",
-  },
-  groq: {
-    defaultModel: "llama-3.3-70b-versatile",
-    defaultBaseUrl: "https://api.groq.com/openai",
-    authKey: "GROQ_API_KEY",
-    authStyle: "bearer",
-    apiStyle: "openai",
-  },
+  openrouter: openAIProvider("https://openrouter.ai/api/v1", "openai/gpt-4o-mini", "OPENROUTER_API_KEY"),
+  groq: openAIProvider("https://api.groq.com/openai/v1", "llama-3.3-70b-versatile", "GROQ_API_KEY"),
 };
 
 export function getProvider(api: string): ProviderConfig | undefined {
@@ -440,21 +371,26 @@ export function listModels(providerName: string): string {
     throw new Error(`Unknown provider: ${providerName}`);
   }
 
-  if (providerName === "mistral") {
-    return listMistralModels(provider);
+  if (provider.apiStyle === "gemini") {
+    return "";
   }
 
-  switch (provider.apiStyle) {
-    case "openai":
-    case "anthropic":
-      return listV1Models(provider);
-    case "ollama":
-      return listOllamaModels(provider);
-    case "gemini":
-      return "";
-    default:
-      return "";
+  const { baseUrl, headers } = getProviderRequest(provider);
+  const ollama = provider.apiStyle === "ollama";
+  const url = joinUrl(baseUrl, ollama ? "api/tags" : "models");
+  const response = httpGet(url, headers);
+  const error = getErrorMessage(response.error);
+  if (error) {
+    console.error(error);
+    return "error invalid response";
   }
+  if (ollama) {
+    return response.models?.map((model) => model.name).join("\n") || "";
+  }
+  const models = response.data || [];
+  return providerName === "mistral"
+    ? formatMistralModels(models)
+    : models.map((model) => model.id).join("\n");
 }
 
 function isThinkDisabled(): boolean {
