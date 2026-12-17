@@ -49,7 +49,8 @@ Usage: r2ai   [-args] [...]
 | r2ai -L                 show chat logs (See -Lj for json)
 | r2ai -L-[N]             delete the last (or N last messages from the chat history)
 | r2ai -R                 reset the chat conversation context
-| r2ai -Rq ([text])       refresh and query embeddings (see r2ai.data and doc/local-index.md)
+| r2ai -S [text]          show the local index or search it without calling the model
+| r2ai -Rq ([text])       rebuild the local index and optionally search it
 | r2ai [query]            query the selected model+provider with the given query
 [0x100003f58]> 
 ```
@@ -120,6 +121,9 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.prompt      | User prompt to send to LLM with `r2ai -d` |
 | r2ai.clippy      | Display chat replies using `r2clippy` instead of plain text |
 | r2ai.markdown    | Render LLM responses with the radare2 markdown colorizer (default: true) |
+| r2ai.data        | Send matching [local documentation](../doc/local-index.md) with questions. Enable with `r2ai -e data=true` (default false). |
+| r2ai.data.path   | Directory of Markdown and text files. Set with `r2ai -e data.path=/path/to/docs` (default `~/.config/r2ai/docs`). |
+| r2ai.data.nth    | Maximum matching passages to return per question (default 10). |
 | r2ai.wizard      | Auto-start the setup wizard on the first interactive chat session |
 | r2ai.history     | Keep direct queries (`r2ai [query]`, `r2ai -d`, `r2ai -i`) in the conversation context instead of sending each one alone. Inspect it with `r2ai -L`, reset it with `r2ai -R` (default: false) |
 | r2ai.auto.max_runs | Maximum model requests per auto-mode or async tool loop. Defaults to 500. Set a higher limit with `r2ai -e auto.max_runs=1000`. |

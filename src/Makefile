@@ -11,6 +11,7 @@ R2INCDIR=$(shell r2 -NNH R2_INCDIR)/libr
 R2LIBDIR=$(shell r2 -NNH R2_LIBDIR)
 R2MANDIR=$(shell r2pm -H R2PM_MANDIR)
 R2AI_PROMPTSDIR=$(HOME)/.config/r2ai/prompts
+R2AI_DOCSDIR=$(HOME)/.config/r2ai/docs
 ifeq ($(R2MANDIR),)
 R2MANDIR=$(shell r2 -NNH R2_PREFIX)/share/man
 endif
@@ -53,6 +54,7 @@ OBJS+=acp.o
 OBJS+=apikeys.o
 OBJS+=async.o
 OBJS+=claw.o
+OBJS+=data.o
 OBJS+=llm.o
 OBJS+=auto.o
 OBJS+=json.o
@@ -94,7 +96,7 @@ test-vdb: $(OBJS)
 	trap 'rm -f "$$fixture"' EXIT; \
 	$(CC) $(CFLAGS) -UNDEBUG -o "$$fixture" ../test/vdb.c $(OBJS) $(LDFLAGS) -lm && "$$fixture"
 
-# Binary package for r2pm -bi: plugins/, bin/, man/ and prompts/ for this r2 version and platform
+# Binary package for r2pm -bi for this r2 version and platform
 # r2pm -H R2PM_* needs a recent r2pm; fall back to uname when missing
 R2PM_OS_SH=$(shell r2pm -H R2PM_OS 2>/dev/null)
 R2PM_ARCH_SH=$(shell r2pm -H R2PM_ARCH 2>/dev/null)
@@ -122,22 +124,20 @@ BINDIST_ZIP=r2ai-$(shell r2 -qv)-$(R2PM_OS_SH)-$(R2PM_ARCH_SH)-$(R2PM_BITS_SH).z
 
 bindist: all
 	rm -rf build/bindist ../$(BINDIST_ZIP)
-	$(MAKE) user-install R2USRPLUGDIR=$(CURDIR)/build/bindist/plugins R2BINDIR=$(CURDIR)/build/bindist/bin R2MANDIR=$(CURDIR)/build/bindist/man R2AI_PROMPTSDIR=$(CURDIR)/build/bindist/prompts
-	cd build/bindist && zip -q -r $(CURDIR)/../$(BINDIST_ZIP) plugins bin man prompts
+	$(MAKE) user-install R2USRPLUGDIR=$(CURDIR)/build/bindist/plugins R2BINDIR=$(CURDIR)/build/bindist/bin R2MANDIR=$(CURDIR)/build/bindist/man R2AI_PROMPTSDIR=$(CURDIR)/build/bindist/prompts R2AI_DOCSDIR=$(CURDIR)/build/bindist/docs
+	cd build/bindist && zip -q -r $(CURDIR)/../$(BINDIST_ZIP) plugins bin man prompts docs
 
 try: all
 	$(MAKE) user-install
-	$(MAKE) doc-install
 
 doc-install:
-	mkdir -p /tmp/embeds
-	cp ../doc/data/quotes.txt /tmp/embeds
-
+	mkdir -p "$(R2AI_DOCSDIR)"
+	cp ../doc/data/*.md ../doc/data/quotes.txt ../doc/onboard.md ../doc/advanced.md ../doc/local-index.md "$(R2AI_DOCSDIR)/"
 
 fmt format indent:
 	clang-format-radare2 *.c http/*.c
 
-user-install: user-uninstall
+user-install: user-uninstall doc-install
 	mkdir -p $(R2USRPLUGDIR)
 	mkdir -p $(R2BINDIR)
 	mkdir -p $(R2MANDIR)/man1

@@ -58,26 +58,23 @@ Task control:
 Encoding a query or a tool result as standard base64 avoids quoting problems
 with the radare2 command transport. See `r2ai -s?` for the full list.
 
-## Local vector database
+## Local documentation
 
-`r2ai.data` indexes a directory of text and injects the most relevant lines of
-it into each request, without any external embedding service.
+Set `data.path` to a directory of Markdown guides, such as the checkout's
+`doc/data` directory. Run `-S` to search it locally before enabling retrieval.
+Once enabled, r2ai sends matching passages to the provider with your question.
 
 ```text
+r2ai -e data.path=/path/to/r2ai/doc/data
+r2ai -S r2pipe
 r2ai -e data=true
-r2ai -e data.path=/tmp/embeds
-r2ai -e data.nth=10
-r2ai -Rq which port does the proxy use
+r2ai What does r2pipe do?
 ```
 
-Every `.txt` file in `data.path` supplies documents, one non-empty line per
-document. `r2ai -Rq [query]` rebuilds the index and then queries it,
-`r2ai -S [query]` queries the existing index, and `data.nth` sets how many
-documents are retrieved. Ranking is exact TF-IDF cosine; only documents that
-share at least one term with the query are injected.
-
-The design notes, measured quality and limits are in
-[local-index.md](local-index.md).
+The default directory is `~/.config/r2ai/docs` after `make user-install`.
+Use `r2ai -e data.nth=3` to limit the number of passages, `r2ai -Rq` to
+refresh after edits, and `r2ai -e data=false` to disable retrieval.
+See [local-index.md](local-index.md) for file formats and ranking details.
 
 ## YOLO and tool setups
 

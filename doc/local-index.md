@@ -1,27 +1,71 @@
 # The local document index (`r2ai.data`)
 
-Ranked local context for r2ai: index a directory of text, then retrieve the
-most relevant lines for the current query. This document records how it works,
-what it measures, and the mistakes that were made on the way — so the next
-attempt starts from a better place.
+Use local Markdown guides and plain text to answer questions about r2ai,
+radare2 or your own project. The index runs locally. When you enable
+`r2ai.data`, the matching excerpts go to the configured model or ACP agent
+along with your question. Choose a directory whose contents you can share.
 
-## Usage
+## At the radare2 prompt
 
-```sh
-r2ai -e r2ai.data=true                 # enable local context
-r2ai -e r2ai.data.path=/tmp/embeds     # one .txt per source, one line per document
-r2ai -e r2ai.data.nth=10               # how many documents to retrieve
-r2ai -Rq "which port does the proxy use"  # reindex, then query and print ranks
-r2ai -S "same query"                   # query without reindexing
+`make user-install` installs the guides in `~/.config/r2ai/docs`, the default
+value of `r2ai.data.path`. To use the files from a checkout instead, replace
+`/path/to/r2ai` below with its absolute path.
+
+```text
+r2ai -e data.path=/path/to/r2ai/doc/data
+r2ai -S seek
+r2ai -e data=true
+r2ai Explain how to undo a seek in radare2
 ```
 
-Every non-empty line of every `*.txt` file in that directory is one document.
+- `r2ai -S` shows the resolved directory and whether retrieval is enabled.
+  `r2ai -S <text>` previews the ranked passages without calling the model.
+  You can use it even when retrieval is off.
+- `r2ai -e data=true` enables retrieval for questions. It is off by default.
+  Use `r2ai -e data=false` to disable it.
+- `r2ai -e data.nth=3` limits the search and prompt to three matches. The
+  default is ten.
+- Changing `data.path` selects a new index on the next search or question.
+  After editing files in the same directory, run `r2ai -Rq` to refresh or
+  `r2ai -Rq <text>` to refresh and search in one step.
+
+To save settings for both the plugin and the CLI, open `~/.config/r2ai/rc`
+with `r2ai -E` and add the `r2ai -e` lines you want to keep. Use an absolute
+path or a path starting with `~/` so it works from any directory. At the
+radare2 prompt, quote the entire command when using a tilde, as in
+`"r2ai -e data.path=~/docs"`, to keep radare2 from treating it as a filter.
+
+## From the shell
+
+Run these commands from the root of a built checkout. Each invocation
+starts a new session.
+
+```sh
+./src/r2ai -e data.path=doc/data -S 'hex dump'
+./src/r2ai -e data.path=doc/data -e data=true 'Explain the hex dump command'
+```
+
+## Files and passages
+
+Markdown files (`.md` and `.markdown`) are read from the selected directory
+and up to 32 levels of subdirectories. Hidden entries and symbolic links
+are skipped.
+Each passage carries its relative filename and nearest heading. Wrapped
+paragraphs stay together with any following fenced example, up to 1024 bytes
+of body text per passage.
+
+Each non-empty line of a `.txt` file directly in the selected directory is
+one document. If you used the old default, set `r2ai -e data.path=/tmp/embeds`
+to continue using that directory.
 
 ## Design
 
 Exact TF-IDF cosine over an inverted index — no vectors of fixed dimension, no
 approximate search.
 
+* For ranking, r2ai skips an introductory “How do I” or “How can I” so the
+  pronoun does not match the radare2 `i` command. The model still receives
+  the original question.
 * Tokenizer: split on anything that is not alphanumeric, lowercase ASCII,
   keep UTF-8 bytes together (CJK/Cyrillic stay whole words), drop empties.
 * Weight of a term: `(1 + log(tf)) * (log((N + 1) / (df + 1)) + 1)`,
@@ -104,8 +148,8 @@ actually catch them are:
 * **Scale with a known answer.** 5000 generated lines must index quickly and
   return the exact term first, not merely return 10 results.
 
-Run them with `make -C test` (or `make -C src test-vdb`). The suite is 78
-checks and runs in well under a second.
+Run `make -C src test-vdb` for the ranking tests or `make test` for the
+full suite, including Markdown retrieval through the CLI and plugin.
 
 ## Practical lessons
 
@@ -133,8 +177,7 @@ checks and runs in well under a second.
 
 * BM25 instead of plain TF-IDF (saturating term frequency, document length
   normalization) — a few lines, usually a clear improvement on prose.
-* Chunk by paragraph and store `file:line` with the text, so the injected
-  context is self-describing and long sections are not truncated arbitrarily.
+* Include line numbers alongside filenames to make the source easier to find.
 * Hybrid retrieval: keep `rg` for identifiers and strings, and use the index for
   paraphrase; merge the two rank lists.
 * Persist the index (postings + vocabulary) so `r2ai.data` does not re-read the

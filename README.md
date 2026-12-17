@@ -37,7 +37,7 @@ If you are looking for a radare2 focused autonomous agent:
 * Live with repl and batch mode from cli or r2 prompt
 * Support Automatic (ReAct) mode to solve tasks using function calling
 * Use local and remote language models (ollama, openai, grok, anthropic, ..)
-* RAG markdown, code or textfiles using its native vector database
+* Answer questions using [local Markdown and text documentation](#ask-about-r2ai-and-radare2)
 * Embed the output of an r2 command and resolve questions on the given data
 
 ## User defined Prompts
@@ -84,6 +84,31 @@ Or edit the api keys file `~/.config/r2ai/apikeys.txt` run:
 ```console
 $ r2ai -K
 ```
+
+## Ask about r2ai and radare2
+
+`make user-install` copies the guides to `~/.config/r2ai/docs`. At the radare2
+prompt, preview a search locally with `-S`, then enable documentation for
+ordinary questions.
+
+```text
+r2ai -S configure r2ai
+r2ai -e data=true
+r2ai How do I save my default model?
+r2ai How do I print a hex dump of 32 bytes?
+```
+
+To select another directory, use `r2ai -e data.path=/path/to/docs`. From the
+root of this checkout, you can try the [included guides](doc/data) directly
+in the standalone CLI.
+
+```sh
+./src/r2ai -e data.path=doc/data -e data=true 'How do I configure r2ai?'
+```
+
+Matching excerpts go to your configured provider or agent. Retrieval is off
+by default. Use `r2ai -e data=false` to turn it off again. See the
+[local index guide](doc/local-index.md) for indexing and refresh options.
 
 ## Saving settings
 

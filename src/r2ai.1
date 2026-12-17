@@ -26,6 +26,11 @@ Resolve a question using auto mode, which allows the AI to use tools.
 .B \-e \fIk(=v)\fR
 Set configuration option (same as 'r2ai.' prefix).
 .TP
+.B \-S [\fItext\fR]
+Show the local index directory and whether retrieval is enabled,
+or search local documentation without contacting the model.
+This works even when r2ai.data is disabled.
+.TP
 .B \-E
 Edit the r2ai rc file.
 .TP
@@ -98,7 +103,7 @@ Delete the last N messages from the chat history.
 Reset the chat conversation context.
 .TP
 .B \-Rq [\fItext\fR]
-Refresh and query embeddings (see r2ai.data).
+Rebuild the local index after editing files and optionally search it.
 .SH CONFIGURATION
 Configuration options can be set with \fBr2ai -e \fIkeyname\fR=\fIvalue\fR.
 .TP
@@ -146,6 +151,19 @@ Display chat replies using r2clippy instead of plain text.
 .TP
 .B r2ai.markdown
 Render LLM responses with the radare2 markdown colorizer (default: true).
+.TP
+.B r2ai.data
+Send matching documentation with questions to the provider or ACP agent
+(default false).
+.TP
+.B r2ai.data.path
+Directory of local guides (default ~/.config/r2ai/docs).
+The index reads Markdown files (.md and .markdown) recursively and one
+document per non-empty line of each top-level .txt file.
+Changing directories rebuilds the index on the next query.
+.TP
+.B r2ai.data.nth
+Maximum number of matching passages to return per question (default 10).
 .TP
 .B r2ai.wizard
 Auto-start the setup wizard on the first interactive chat session.
@@ -213,6 +231,12 @@ Rename variables based on context.
 .B vulns
 Find vulnerabilities in the current function.
 .SH EXAMPLES
+.TP
+Preview local documentation matches
+.B r2ai \-e data.path=doc/data \-S "configure r2ai"
+.TP
+Ask a question using the installed guides
+.B r2ai \-e data=true "How do I set the default model?"
 .TP
 Decompile current function:
 .B r2ai -d

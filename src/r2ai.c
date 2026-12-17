@@ -17,6 +17,8 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -a [query]", "Resolve question using auto mode",
 	"r2ai", " -b [url]", "set/show base URL for provider API",
 	"r2ai", " -e (k(=v))", "Same as '-e r2ai.'",
+	"r2ai", " -e data=true", "Include matching local documentation in questions",
+	"r2ai", " -e data.path=<dir>", "Choose the Markdown and text directory (~/.config/r2ai/docs)",
 	"r2ai", " -E", "Edit the r2ai rc file",
 	"r2ai", " -E?", "Show help for editing and resetting r2ai files",
 	"r2ai", " -K", "Edit the API keys file",
@@ -37,7 +39,8 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -LR", "create a log report",
 	"r2ai", " -L-[N]", "delete the last (or N last messages from the chat history)",
 	"r2ai", " -R", "reset the chat conversation context",
-	"r2ai", " -Rq ([text])", "refresh and query embeddings (see r2ai.data)",
+	"r2ai", " -S [text]", "Show the local index or search it without calling the model",
+	"r2ai", " -Rq ([text])", "Rebuild the local index and optionally search it",
 	"r2ai", " [query]", "query the selected model+provider with the given query",
 	NULL
 };
@@ -399,32 +402,6 @@ static void cmd_r2ai_repl(RCorePluginSession *cps) {
 	r_config_hold_free (hold);
 }
 
-static void cmd_r2ai_R(RCorePluginSession *cps, const char *q, bool refresh) {
-	RCore *core = cps->core;
-	R2AI_State *state = cps->data;
-	if (refresh && !r_config_get_b (core->config, "r2ai.data")) {
-		R_LOG_ERROR ("r2ai -e r2ai.data=true");
-		return;
-	}
-	if (refresh || !state->db) {
-		r2ai_refresh_embeddings (cps);
-	}
-	if (R_STR_ISEMPTY (q)) {
-		return;
-	}
-	RVdbResultSet *rs = r_vdb_query (state->db, q, r_config_get_i (core->config, "r2ai.data.nth"));
-	if (!rs) {
-		R_LOG_ERROR ("No vdb results found");
-		return;
-	}
-	int i;
-	for (i = 0; i < rs->size; i++) {
-		RVdbResult *r = &rs->results[i];
-		r_cons_printf (core->cons, "%2d) %.4f %s\n", i + 1, r->dist_sq, r->text);
-	}
-	r_vdb_result_free (rs);
-}
-
 static void cmd_r2ai_i(RCorePluginSession *cps, const char *arg) {
 	RCore *core = cps->core;
 	char *fname = strdup (arg);
@@ -551,11 +528,8 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		cmd_r2ai_edit (cps, input + 2);
 	} else if (r_str_startswith (input, "-e")) {
 		const char *arg = r_str_trim_head_ro (input + 2);
-		if (r_str_startswith (arg, "r2ai")) {
-			r_core_cmdf (core, "-e %s", arg);
-		} else {
-			r_core_cmdf (core, "-e r2ai.%s", arg);
-		}
+		// Avoid parsing settings such as data.path=~/docs as shell filters.
+		r_core_callf (core, "e %s%s", r_str_startswith (arg, "r2ai")? "": "r2ai.", arg);
 	} else if (r_str_startswith (input, "-a") || (*input && *input != '-' && r_config_get_b (core->config, "r2ai.auto.query"))) {
 		const bool explicit_auto = *input == '-';
 		const char *q = explicit_auto? r_str_trim_head_ro (input + 2): input;
@@ -604,14 +578,14 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	} else if (r_str_startswith (input, "-d")) {
 		cmd_r2ai_d (cps, r_str_trim_head_ro (input + 2), false, false);
 	} else if (r_str_startswith (input, "-S")) {
-		cmd_r2ai_R (cps, r_str_trim_head_ro (input + 2), false);
+		r2ai_cmd_search (cps, r_str_trim_head_ro (input + 2), false);
 	} else if (cmd_r2ai_id (cps, input)) {
 	} else if (r_str_startswith (input, "-i")) {
 		cmd_r2ai_i (cps, r_str_trim_head_ro (input + 2));
 	} else if (r_str_startswith (input, "-r")) {
 		cmd_r2ai_repl (cps);
 	} else if (r_str_startswith (input, "-Rq")) {
-		cmd_r2ai_R (cps, r_str_trim_head_ro (input + 3), true);
+		r2ai_cmd_search (cps, r_str_trim_head_ro (input + 3), true);
 	} else if (r_str_startswith (input, "-R")) {
 		RList *messages = r2ai_conversation_get (state);
 		if (!state->acp && r_list_empty (messages)) {
@@ -827,9 +801,9 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_set (core->config, "r2ai.lang", "C");
 	r_config_desc (core->config, "r2ai.lang", "Programming language hint used in prompts (e.g. C, C++, Rust)");
 	r_config_set_b (core->config, "r2ai.data", false);
-	r_config_desc (core->config, "r2ai.data", "Enable local data/embeddings for query context retrieval");
-	r_config_set (core->config, "r2ai.data.path", "/tmp/embeds");
-	r_config_desc (core->config, "r2ai.data.path", "Path to local embeddings/text files used for context (one .txt per document)");
+	r_config_desc (core->config, "r2ai.data", "Send matching documentation from r2ai.data.path with questions");
+	r_config_set (core->config, "r2ai.data.path", "~/.config/r2ai/docs");
+	r_config_desc (core->config, "r2ai.data.path", "Directory of Markdown (.md, .markdown) and .txt documentation for r2ai.data");
 	r_config_set_i (core->config, "r2ai.data.nth", 10);
 	r_config_desc (core->config, "r2ai.data.nth", "Number of top-matching documents to include from local data for context");
 	r_config_set (
@@ -931,6 +905,7 @@ R_API bool r2ai_fini(RCorePluginSession *cps) {
 	r2ai_acp_free (state->acp);
 	r2ai_tools_free (state->tools);
 	r_vdb_free (state->db);
+	free (state->db_path);
 	free (state->prompt_auto);
 	free (state->vertex_token);
 	free (state->cache_prefix);

@@ -26,6 +26,7 @@
 
 #if R2_ABIVERSION < 83
 #define r_core_call(x,y) r_core_cmd_call(x,y)
+#define r_core_callf r_core_cmd_callf
 #endif
 
 #define R2AI_VERSION "1.5.4"
@@ -174,7 +175,7 @@ typedef struct r2ai_state_t {
 	RList *tools; // Global tools instance (from tools.c)
 	RMarkdown markdown; // Markdown rendering context
 	void *help_msg; // Global help message (from r2ai.c)
-	RVdb *db; // Vector database for embeddings
+	RVdb *db; // Local document index
 	struct r2ai_task_queue_t *async; // Async task queue (from async.c)
 	char *prompt_auto; // Auto-mode system prompt
 	char *vertex_token; // Cached Vertex AI OAuth2 token
@@ -182,6 +183,7 @@ typedef struct r2ai_state_t {
 	char *cache_prefix; // Last chat request prefix used by r2ai.cacheck
 	struct r2ai_acp_t *acp; // ACP conversation, owned by the agent
 	bool running_tool;
+	char *db_path; // Resolved directory of the current index
 } R2AI_State;
 
 // conversation

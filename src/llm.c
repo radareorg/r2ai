@@ -156,35 +156,6 @@ R_IPI const char *r2ai_system_prompt(RCore *core, const char *sysp) {
 	return R_STR_ISNOTEMPTY (sysp)? sysp: r_config_get (core->config, "r2ai.system");
 }
 
-// Retrieve on the submitting thread. Workers only receive the resulting text.
-R_IPI char *r2ai_query_context(RCorePluginSession *cps, const char *query) {
-	RConfig *config = cps->core->config;
-	if (R_STR_ISEMPTY (query) || !r_config_get_b (config, "r2ai.data")) {
-		return NULL;
-	}
-	R2AI_State *state = cps->data;
-	if (!state->db) {
-		r2ai_refresh_embeddings (cps);
-	}
-	RVdbResultSet *rs = r_vdb_query (state->db, query, r_config_get_i (config, "r2ai.data.nth"));
-	if (!rs) {
-		return NULL;
-	}
-	RStrBuf *sb = NULL;
-	int i;
-	for (i = 0; i < rs->size; i++) {
-		if (rs->results[i].dist_sq < 2.0f) {
-			if (!sb) {
-				sb = r_strbuf_new ("");
-				r_strbuf_appendf (sb, "\n ## Query\n\n%s\n ## Context\n", query);
-			}
-			r_strbuf_appendf (sb, "- %s.\n", rs->results[i].text);
-		}
-	}
-	r_vdb_result_free (rs);
-	return sb? r_strbuf_drain (sb): NULL;
-}
-
 static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) {
 	RCore *core = cps->core;
 	char *owned_system_prompt = NULL;
@@ -436,38 +407,4 @@ R_IPI void r2ai_list_providers(RCore *core, RStrBuf *sb) {
 			r_cons_println (core->cons, r2ai_providers[i].name);
 		}
 	}
-}
-
-R_IPI void r2ai_refresh_embeddings(RCorePluginSession *cps) {
-	R2AI_State *state = cps->data;
-	r_vdb_free (state->db);
-	state->db = r_vdb_new ();
-	const char *path = r_config_get (cps->core->config, "r2ai.data.path");
-	RList *files = r_sys_dir (path);
-	if (r_list_empty (files)) {
-		R_LOG_WARN ("Cannot find any file in r2ai.data.path");
-	}
-	RListIter *iter, *iter2;
-	char *file, *line;
-	r_list_foreach (files, iter, file) {
-		if (!r_str_endswith (file, ".txt")) {
-			continue;
-		}
-		R_LOG_DEBUG ("Index %s", file);
-		char *filepath = r_file_new (path, file, NULL);
-		char *text = r_file_slurp (filepath, NULL);
-		free (filepath);
-		if (!text) {
-			continue;
-		}
-		RList *lines = r_str_split_list (text, "\n", -1);
-		r_list_foreach (lines, iter2, line) {
-			if (*r_str_trim_head_ro (line)) {
-				r_vdb_insert (state->db, line);
-			}
-		}
-		r_list_free (lines);
-		free (text);
-	}
-	r_list_free (files);
 }

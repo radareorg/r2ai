@@ -117,11 +117,12 @@ jobs:
       - name: Package r2pm binary
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path bindist\plugins,bindist\bin,bindist\prompts | Out-Null
+          New-Item -ItemType Directory -Force -Path bindist\plugins,bindist\bin,bindist\prompts,bindist\docs | Out-Null
           Get-ChildItem src\build\ -Filter "*r2ai*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination bindist\plugins
           Get-ChildItem src\..\build\ -Filter "*r2ai*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination bindist\plugins
           Copy-Item src\build\r2ai.exe bindist\bin
           Copy-Item prompts\*.r2ai.md bindist\prompts
+          Copy-Item doc\data\*.md,doc\data\quotes.txt,doc\onboard.md,doc\advanced.md,doc\local-index.md bindist\docs
           $rv = (& radare2 -qv).Trim()
           Compress-Archive -Path bindist\* -DestinationPath "r2ai-$rv-windows-x86-64.zip" -Force
 

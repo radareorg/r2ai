@@ -87,6 +87,44 @@ def test(cli, plugin, server, workdir):
     assert server.requests[-1]["tools"]
     assert "script_marker" not in str(server.requests[-1]["messages"])
 
+    docs = Path(workdir) / "handbook"
+    (docs / "setup").mkdir(parents=True)
+    guide = docs / "setup" / "guide.md"
+    guide.write_text("# Cobaltmarker\n\nSelect the provider\nand configure it like this.\n\n"
+                     "```text\n# Example\nr2ai -p lmstudio\n```\n\n## Other\nUnrelated section\n")
+    (docs / "other.markdown").write_text("Ambermarker another passage\n")
+    (docs / "ignore.json").write_text("Cobaltmarker ignored file\n")
+    (docs / ".private.md").write_text("Cobaltmarker hidden file\n")
+    (docs / "link.md").symlink_to(guide)
+    (docs / "loop").symlink_to(docs)
+    path = ("-e", "data.path=~/handbook")
+    before = len(server.requests)
+    status = call(*path, "-S")
+    assert "r2ai.data=false" in status.stdout and str(docs.resolve()) in status.stdout, status
+    preview = call(*path, "-S", "cobaltmarker")
+    assert preview.returncode == 0 and len(server.requests) == before, preview
+    assert "[setup/guide.md]" in preview.stdout and preview.stdout.count(") ") == 1, preview
+    assert "Select the provider\nand configure" in preview.stdout and "r2ai -p lmstudio" in preview.stdout
+    assert "Unrelated" not in preview.stdout
+    assert call(*path, "cobaltmarker").returncode == 0
+    assert server.requests[-1]["messages"][-1]["content"] == "cobaltmarker"
+    assert call(*path, "-e", "data=true", "cobaltmarker").returncode == 0
+    assert "r2ai -p lmstudio" in server.requests[-1]["messages"][-1]["content"]
+    assert call(*path, "-e", "data=true", "nomatchxyz").returncode == 0
+    assert server.requests[-1]["messages"][-1]["content"] == "nomatchxyz"
+    rc = Path(workdir) / ".config" / "r2ai" / "rc"
+    rc.parent.mkdir(parents=True, exist_ok=True)
+    rc.write_text("r2ai -e data.path=~/handbook\nr2ai -e data=true\n")
+    saved = call("cobaltmarker")
+    assert saved.returncode == 0 and "test reply" in saved.stdout, saved
+    assert "r2ai -p lmstudio" in server.requests[-1]["messages"][-1]["content"]
+    rc.unlink()
+    bundled = Path(__file__).resolve().parents[1] / "doc" / "data"
+    for question, expected in [("How do I configure r2ai?", "r2ai -w"), ("How do I print a hex dump?", "px")]:
+        result = call("-e", f"data.path={bundled}", "-e", "data=true", "-e", "data.nth=1", question)
+        content = server.requests[-1]["messages"][-1]["content"]
+        assert result.returncode == 0 and expected in content and content.endswith(question), content
+
     with subprocess.Popen(["r2", "-NN", "-q0", "--"], cwd=workdir, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as r2:
         def run(command=None):
@@ -166,16 +204,35 @@ def test(cli, plugin, server, workdir):
             run(f"r2ai -e data.path={workdir}")
             run("r2ai -e data=true")
             server.reply = answer("found")
+            assert "alpha violet" in run("r2ai -S azulmarker")
+            run("r2ai -e data.path=handbook")
+            run("r2ai -e data.nth=1")
+            assert "another passage" in run("r2ai -S ambermarker")
+            assert " 2)" not in run("r2ai -S cobaltmarker ambermarker")
+            run("r2ai -e data.nth=10")
+            assert " 2)" in run("r2ai -S cobaltmarker ambermarker")
+            run("r2ai azulmarker")
+            assert server.requests[-1]["messages"][-1]["content"] == "azulmarker"
+            run("r2ai -R")
+            guide.write_text("# Cobaltmarker\nUpdated guide\n")
+            assert "Updated guide" not in run("r2ai -S cobaltmarker")
+            assert "Updated guide" in run("r2ai -Rq cobaltmarker")
+            run(f"r2ai -e data.path={workdir}")
             for mode in ["", "-a "]:
                 for background in ["false", "true"]:
                     run(f"r2ai -e async={background}")
-                    run("r2ai " + mode + "azulmarker")
+                    run("r2ai " + mode + "azulmarker cobaltmarker")
                     run("r2ai -sa")
-                    assert "alpha violet" in server.requests[-1]["messages"][-1]["content"]
-                    assert "alpha violet" not in run("r2ai -Lj")
+                    content = server.requests[-1]["messages"][-1]["content"]
+                    history = run("r2ai -Lj")
+                    for excerpt in ["alpha violet", "Updated guide"]:
+                        assert excerpt in content and excerpt not in history
                     run("r2ai -R")
             run("r2ai -e data=false")
             run("r2ai -e async=false")
+            run("r2ai cobaltmarker")
+            assert server.requests[-1]["messages"][-1]["content"] == "cobaltmarker"
+            run("r2ai -R")
 
             def tools(request):
                 if request["messages"][-1]["role"] == "tool":

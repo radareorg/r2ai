@@ -68,6 +68,7 @@ srcs = files(
   'auto.c',
   'apikeys.c',
   'claw.c',
+  'data.c',
   'gemini.c',
   'vertex.c',
   'http.c',

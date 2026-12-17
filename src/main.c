@@ -7,7 +7,7 @@
 
 static void show_help() {
 	printf (
-		"Usage: r2ai [-vahdorEwK] [-p provider] [-m model] [-q query]\n"
+		"Usage: r2ai [-vahdorEwKS] [-p provider] [-m model] [-q query]\n"
 		"            [-b url] [-c command] [-f file] [-s addr]\n"
 		"            [-i script] [-e var=value] [prompt]\n"
 		"  -v           Show version information\n"
@@ -27,6 +27,9 @@ static void show_help() {
 		"  -s <addr>    Seek to address after loading file\n"
 		"  -i <script>  Load and interpret script file before executing commands\n"
 		"  -e <var=value> Set configuration variable (same as r2ai.var)\n"
+		"  -e data=true Include matching local documentation in questions\n"
+		"  -e data.path=<dir> Choose the Markdown and text directory (~/.config/r2ai/docs)\n"
+		"  -S [text]    Show the local index or search it without calling the model\n"
 		"  -E           Edit the r2ai rc file\n"
 		"  -E?          Show help for editing and resetting r2ai files\n"
 		"  -K           Edit the API keys file\n"
@@ -90,6 +93,7 @@ int main(int argc, const char **argv) {
 	const char *seekaddr = NULL;
 	const char *scriptfile = NULL;
 	bool list_queries_json = false;
+	bool search = false;
 	bool auto_mode = false;
 	bool decompile = false;
 	bool decompile_recursive = false;
@@ -103,11 +107,14 @@ int main(int argc, const char **argv) {
 	r2ai_init (&cps);
 
 	RGetopt opt;
-	r_getopt_init (&opt, argc, argv, "vahdorp:m:q:Eb:Kc:f:s:i:e:w");
+	r_getopt_init (&opt, argc, argv, "vahdorp:m:q:Eb:Kc:f:s:i:e:wS");
 	while ((c = r_getopt_next (&opt)) != -1) {
 		switch (c) {
 		case 'a':
 			auto_mode = true;
+			break;
+		case 'S':
+			search = true;
 			break;
 		case 'd':
 			decompile = true;
@@ -218,6 +225,16 @@ int main(int argc, const char **argv) {
 		}
 	}
 
+	if (search) {
+		if (decompile || auto_mode || list_queries_json || !r_list_empty (queries)) {
+			goto usage;
+		}
+		char *query = opt.ind < argc? r_str_array_join (argv + opt.ind, argc - opt.ind, " "): NULL;
+		status = !r2ai_cmd_search (&cps, query, false);
+		free (query);
+		r_cons_flush (core->cons);
+		goto beach;
+	}
 	if (list_queries_json) {
 		r2ai_cmd_qj (&cps, NULL);
 		r_cons_flush (core->cons);

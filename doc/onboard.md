@@ -110,6 +110,13 @@ Put the `-p`, `-b` and `-m` lines in `~/.config/r2ai/rc` (`r2ai -E`) to keep the
 across sessions. See the [configuration reference](../src/README.md#configuration)
 for provider options.
 
+## Ask about r2ai and radare2
+
+After `make user-install`, run `r2ai -e data=true` at the radare2 prompt
+to include matching documentation with your questions. To use your own
+Markdown files, set `r2ai -e data.path=/path/to/docs`. You can
+[preview the matches locally](local-index.md) with `r2ai -S r2pipe`.
+
 ## Advanced setup
 
 Everyday use needs no more than the above. The rest lives in
