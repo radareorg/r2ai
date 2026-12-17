@@ -1,3 +1,5 @@
+.DEFAULT_GOAL := all
+
 DOTEXE=
 # DOTEXE=.exe
 DOTLIB=.$(shell r2 -NNH R2_LIBEXT)
