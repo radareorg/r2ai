@@ -322,14 +322,14 @@ R_API void r2ai_tools_free(RList *tools) {
 	r_list_free (tools);
 }
 
-static char *to_cmd(const char *command) {
+static char *json_field(const char *key, const char *value) {
 	PJ *pj = pj_new ();
 	if (!pj) {
 		return NULL;
 	}
 
 	pj_o (pj);
-	pj_ks (pj, "cmd", command);
+	pj_ks (pj, key, value);
 	pj_end (pj);
 
 	return pj_drain (pj);
@@ -446,17 +446,21 @@ static R2AI_ToolResult r2ai_r2cmd(RCore *core, RJson *args, bool verbose, bool c
 		}
 	}
 
-	char *json_cmd = to_cmd (command);
-	if (!json_cmd) {
-		free (command);
-		free (comment);
-		r2ai_tool_result_fini (&result);
-		result.output = strdup ("{ \"res\":\"Failed to create JSON command\" }");
-		return result;
+	const char *cmd = r_str_trim_head_ro (command);
+	char *cmd_output;
+	if (*cmd == '!') {
+		// Pipe capture needs the leading ! and resets the current console buffer.
+		r_cons_push (core->cons);
+		core->cons->context->noflush = false;
+		char *out = r_core_cmd_str_pipe (core, cmd);
+		r_cons_pop (core->cons);
+		cmd_output = out? json_field (core->rc? "error": "res", out): NULL;
+		free (out);
+	} else {
+		char *json_cmd = json_field ("cmd", command);
+		cmd_output = json_cmd? r2ai_cmdstr (core, json_cmd): NULL;
+		free (json_cmd);
 	}
-
-	char *cmd_output = r2ai_cmdstr (core, json_cmd);
-	free (json_cmd);
 	free (command);
 
 	if (!cmd_output) {
@@ -560,7 +564,7 @@ static R2AI_ToolResult r2ai_qjs(RCore *core, R2AI_State *state, RJson *args, boo
 	free (payload);
 	free (payload_base64);
 
-	char *json_cmd = to_cmd (cmd);
+	char *json_cmd = json_field ("cmd", cmd);
 	if (!json_cmd) {
 		free (cmd);
 		r2ai_tool_result_fini (&result);

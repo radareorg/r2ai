@@ -319,6 +319,17 @@ def test(cli, plugin, server, workdir):
             assert run("r2ai -Lj") == history
             assert "Deleted 4 messages" in run("r2ai -L-4")
             assert "Deleted 1 message" in run("r2ai -L-20")
+
+            commands = ["!printf help", "! printf path", "!!printf captured", "!printf one; !printf two"]
+            run("r2ai -e auto.query=true")
+            output = run("r2ai how do I configure Ollama?")
+            assert output == "done", output
+            messages = server.requests[-1]["messages"]
+            sent = messages[-len(commands) - 1]["tool_calls"]
+            assert [json.loads(c["function"]["arguments"])["command"] for c in sent] == commands
+            assert [m["content"] for m in messages[-len(commands):]] == ["help", "path", "captured", "onetwo"]
+            run("r2ai -e auto.query=false")
+            run("r2ai -R")
             commands = ["r2ai -R"]
             assert run("r2ai -a nested reset") == "done"
             assert len(json.loads(run("r2ai -Lj"))) == 4
