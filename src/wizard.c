@@ -5,7 +5,6 @@
 #include "r2ai.h"
 #include "r2ai_priv.h"
 #include <time.h>
-#include <fcntl.h>
 #include <unistd.h>
 
 static const char *clippy_messages[] = {
@@ -49,17 +48,16 @@ static char *wizard_ready_file(void) {
 }
 
 static bool wizard_mark_ready(void) {
-	char *config_dir = r_file_home (".config/r2ai");
-	r_sys_mkdirp (config_dir);
-	free (config_dir);
-
+	if (!r2ai_ensure_config_dir ()) {
+		return false;
+	}
 	char *ready_file = wizard_ready_file ();
-	int fd = r_sandbox_open (ready_file, O_CREAT | O_WRONLY, 0644);
-	if (fd != -1) {
-		close (fd);
+	bool ok = ready_file && r_file_touch (ready_file);
+	if (!ok) {
+		R_LOG_WARN ("Cannot save wizard status");
 	}
 	free (ready_file);
-	return fd != -1;
+	return ok;
 }
 
 static void show_clippy_message(RCore *core, const char *message) {
@@ -96,7 +94,16 @@ static bool wizard_step_intro(RCore *core) {
 	return r_cons_yesno (core->cons, 'y', "Ready to begin your AI journey? (Y/n)");
 }
 
-static bool wizard_step_setup(RCore *core) {
+static void wizard_command(RCorePluginSession *cps, const char *args) {
+	if (cps->data) {
+		cmd_r2ai (cps, args);
+	} else {
+		r_core_callf (cps->core, "r2ai %s", args);
+	}
+}
+
+static bool wizard_step_setup(RCorePluginSession *cps) {
+	RCore *core = cps->core;
 	show_clippy_message (core, "⚙️ Configuration time! Let's tune those AI settings!");
 
 	r_cons_printf (core->cons,
@@ -130,20 +137,13 @@ static bool wizard_step_setup(RCore *core) {
 
 	show_clippy_message (core, "🔑 Time to configure those API keys!");
 	r_cons_printf (core->cons, "\nOpening API key configuration...\n");
-	r_core_call (core, "r2ai -K");
+	wizard_command (cps, "-K");
 
 	return true;
 }
 
-static void wizard_claw_invoke(RCore *core, const char *extra) {
-	char *cmd = R_STR_ISNOTEMPTY (extra)
-		? r_str_newf ("r2ai -id %s", extra)
-		: strdup ("r2ai -id");
-	r_core_call (core, cmd);
-	free (cmd);
-}
-
-static bool wizard_step_personality(RCore *core) {
+static bool wizard_step_personality(RCorePluginSession *cps) {
+	RCore *core = cps->core;
 	if (r2ai_claw_exists ()) {
 		return true;
 	}
@@ -158,13 +158,14 @@ static bool wizard_step_personality(RCore *core) {
 		"\nDescribe it in a few words (e.g. 'grumpy pirate hacker'),\n"
 		"or just press Enter to let r2ai pick something at random:\n");
 	const char *desc = r_line_readline (core->cons);
-	char *trimmed = desc? r_str_trim_dup (desc): NULL;
-	wizard_claw_invoke (core, trimmed);
-	free (trimmed);
+	char *cmd = r_str_newf ("-id %s", r_str_get (desc));
+	wizard_command (cps, cmd);
+	free (cmd);
 	return true;
 }
 
-static bool wizard_step_basic_usage(RCore *core) {
+static bool wizard_step_basic_usage(RCorePluginSession *cps) {
+	RCore *core = cps->core;
 	show_clippy_message (core, "🧩 Let's learn the basics of AI-powered reversing!");
 
 	r_cons_printf (core->cons,
@@ -195,7 +196,7 @@ static bool wizard_step_basic_usage(RCore *core) {
 
 			if (r_str_startswith (line, "shell")) {
 				r_cons_printf (core->cons, "Entering r2ai shell mode (type 'exit' to return)...\n");
-				r_core_call (core, "r2ai -r");
+				wizard_command (cps, "-r");
 			} else if (r_str_startswith (line, "back")) {
 				break;
 			} else if (r_str_startswith (line, "skip")) {
@@ -315,7 +316,7 @@ static bool wizard_should_autorun(RCore *core) {
 	return r2ai_wizard_isfirsttime ();
 }
 
-R_API bool r2ai_wizard_autorun(RCore *core) {
+static bool wizard_confirm_autorun(RCore *core) {
 	if (!wizard_should_autorun (core)) {
 		return false;
 	}
@@ -330,11 +331,12 @@ R_API bool r2ai_wizard_autorun(RCore *core) {
 		r_cons_flush (core->cons);
 		return false;
 	}
-	return r2ai_wizard (core);
+	return true;
 }
 
-R_API bool r2ai_wizard(RCore *core) {
-	if (!core) {
+R_IPI bool r2ai_wizard_run(RCorePluginSession *cps, bool automatic) {
+	RCore *core = cps->core;
+	if (!core || (automatic && !wizard_confirm_autorun (core))) {
 		return false;
 	}
 
@@ -355,15 +357,15 @@ R_API bool r2ai_wizard(RCore *core) {
 		return false;
 	}
 
-	if (!wizard_step_setup (core)) {
+	if (!wizard_step_setup (cps)) {
 		return false;
 	}
 
-	if (!wizard_step_personality (core)) {
+	if (!wizard_step_personality (cps)) {
 		return false;
 	}
 
-	if (!wizard_step_basic_usage (core)) {
+	if (!wizard_step_basic_usage (cps)) {
 		return false;
 	}
 
@@ -389,9 +391,19 @@ R_API bool r2ai_wizard(RCore *core) {
 	return true;
 }
 
+R_API bool r2ai_wizard(RCore *core) {
+	RCorePluginSession cps = { .core = core };
+	return r2ai_wizard_run (&cps, false);
+}
+
+R_API bool r2ai_wizard_autorun(RCore *core) {
+	RCorePluginSession cps = { .core = core };
+	return r2ai_wizard_run (&cps, true);
+}
+
 R_API bool r2ai_wizard_isfirsttime(void) {
 	char *ready_file = wizard_ready_file ();
-	bool first_time = !r_file_exists (ready_file);
+	bool first_time = !ready_file || !r_file_exists (ready_file);
 	free (ready_file);
 	return first_time;
 }

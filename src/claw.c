@@ -8,12 +8,12 @@
 #define CLAW_DEFAULT_IDENTITY \
 	"- Name: r2clippy\n" \
 		"- A friendly, concise assistant in radare2\n" \
-		"- Knows assembly and binary analysis"
+		"- Knows assembly and binary analysis\n"
 
 #define CLAW_DEFAULT_SOUL \
 	"- Answer the current request directly\n" \
 		"- Give commands or examples when they help answer the question\n" \
-		"- Admit when something is unclear instead of guessing"
+		"- Admit when something is unclear instead of guessing\n"
 
 #define CLAW_PROMPT_RULES \
 	"Output between 2 and 5 short markdown bullet points - be flexible, do not pad. " \
@@ -107,35 +107,39 @@ R_API void r2ai_claw_show(RCorePluginSession *cps) {
 }
 
 R_API void r2ai_claw_create(RCorePluginSession *cps, const char *user_extra) {
-	if (!r2ai_claw_exists ()) {
-		char *cfg = r_file_home (".config/r2ai");
-		r_sys_mkdirp (cfg);
-		free (cfg);
-		int i;
-		for (i = 0; i < CLAW_NFILES; i++) {
-			const ClawFile *f = &CLAW_FILES[i];
+	if (!r2ai_ensure_config_dir ()) {
+		return;
+	}
+	int i;
+	for (i = 0; i < CLAW_NFILES; i++) {
+		const ClawFile *f = &CLAW_FILES[i];
+		char *path = r_file_home (f->rel);
+		if (!path) {
+			R_LOG_ERROR ("Cannot resolve %s", f->rel);
+			continue;
+		}
+		if (r_file_is_directory (path)) {
+			R_LOG_ERROR ("Cannot write %s because it is a directory", path);
+		} else if (!r_file_exists (path)) {
 			R_LOG_INFO ("Generating %s", f->tag);
 			char *text = claw_generate (cps, f->prompt, user_extra);
 			if (R_STR_ISEMPTY (text)) {
 				R_LOG_ERROR ("Failed to generate %s", f->tag);
-				free (text);
-				continue;
+			} else if (!r_file_exists (path) && !r_file_dump (path, (const ut8 *)text, strlen (text), false)) {
+				R_LOG_ERROR ("Cannot write %s", path);
 			}
-			char *path = r_file_home (f->rel);
-			if (!path || !r_file_dump (path, (const ut8 *)text, strlen (text), false)) {
-				R_LOG_ERROR ("Cannot write %s", path? path: f->rel);
-			}
-			free (path);
 			free (text);
 		}
+		free (path);
 	}
 	r2ai_claw_show (cps);
 	r_cons_printf (cps->core->cons, "\n%s.\n", R2AI_CLAW_HINT);
 }
 
-static bool claw_update_files(RCorePluginSession *cps, char selector, bool reset) {
+R_IPI bool r2ai_claw_update_file(RCorePluginSession *cps, char selector, bool reset) {
 	RCons *cons = cps->core->cons;
 	bool found = false;
+	bool ok = true;
 	int i;
 	for (i = 0; i < CLAW_NFILES; i++) {
 		const ClawFile *file = &CLAW_FILES[i];
@@ -143,40 +147,37 @@ static bool claw_update_files(RCorePluginSession *cps, char selector, bool reset
 			continue;
 		}
 		char *path = r_file_home (file->rel);
-		if (path && r_file_exists (path)) {
+		if (!reset) {
+			ok = r2ai_edit_config_file (cons, path, file->def);
+		} else if (path && r_file_exists (path)) {
 			found = true;
-			if (!reset) {
-				free (r2ai_cons_editor (cons, path, NULL));
-			} else if (r_file_rm (path)) {
+			if (r_file_rm (path)) {
 				r_cons_printf (cons, "Deleted %s\n", path);
 			} else {
 				R_LOG_ERROR ("Cannot delete %s", path);
+				ok = false;
 			}
 		}
 		free (path);
-	}
-	return found;
-}
-
-R_IPI void r2ai_claw_update_file(RCorePluginSession *cps, char selector, bool reset) {
-	if (!claw_update_files (cps, selector, reset)) {
-		const char *name = selector == 'i'? "IDENTITY.md": "SOUL.md";
-		if (reset) {
-			r_cons_printf (cps->core->cons, "No %s file to reset.\n", name);
-		} else {
-			R_LOG_ERROR ("No %s file to edit", name);
+		if (!reset && !ok) {
+			return false;
 		}
 	}
+	if (reset && !found) {
+		if (selector) {
+			const char *name = selector == 'i'? "IDENTITY.md": "SOUL.md";
+			r_cons_printf (cons, "No %s file to reset.\n", name);
+		} else {
+			r_cons_println (cons, "No personality files to delete.");
+		}
+	}
+	return ok;
 }
 
 R_API void r2ai_claw_edit(RCorePluginSession *cps) {
-	if (!claw_update_files (cps, 0, false)) {
-		R_LOG_ERROR ("No personality files, run 'r2ai -id' to generate them first");
-	}
+	r2ai_claw_update_file (cps, 0, false);
 }
 
 R_API void r2ai_claw_delete(RCorePluginSession *cps) {
-	if (!claw_update_files (cps, 0, true)) {
-		r_cons_println (cps->core->cons, "No personality files to delete.");
-	}
+	r2ai_claw_update_file (cps, 0, true);
 }

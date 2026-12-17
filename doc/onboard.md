@@ -72,7 +72,8 @@ background queries as well. Agents must advertise MCP over HTTP to receive the
 tool. Configure other agent tools and their permissions in the agent.
 
 To save the provider and agent command, add the two configuration lines from
-above to `~/.config/r2ai/rc` or open it with `r2ai -E`.
+above to `~/.config/r2ai/rc` or open it with `r2ai -E`. The command creates
+the directory and an empty rc file on first use.
 
 ## Use a model directly
 

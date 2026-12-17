@@ -16,17 +16,20 @@ They are read at request time and appended to the system prompt, which costs
 prompt tokens on every request. Keep them short. A missing file falls back to
 built-in defaults, but only once at least one of the two files exists.
 
+You can edit either file directly. The editor starts with the built-in defaults
+when a file is missing. Editing works without a model.
+
 ```text
-r2ai -id                 generate both files with the model
-r2ai -id careful         same, with a hint about the tone you want
+r2ai -ES                 edit SOUL.md (also -Es)
+r2ai -EI                 edit IDENTITY.md (also -Ei)
 r2ai -ide                edit both files
+r2ai -id                 generate missing files with the model
+r2ai -id careful         same, with a hint about the tone you want
 r2ai -id-                delete both files and go back to the defaults
 ```
 
-`-ide` and `-id-` act on existing files only, so run `r2ai -id` once first.
-
-`r2ai -ES` / `r2ai -Ei` edit only `SOUL.md` / `IDENTITY.md`, and `-ES-` / `-Ei-`
-reset one of them.
+Use `-ES-` or `-EI-` to reset just one file. Running `-id` again keeps any
+existing file and generates only the missing one.
 
 ## Async conversations
 

@@ -9,29 +9,22 @@
 R_API char *r2ai_apikeys_path(bool *exists) {
 	char *path = r_file_home (".config/r2ai/apikeys.txt");
 	if (exists) {
-		*exists = r_file_exists (path);
+		*exists = path && r_file_exists (path);
 	}
 	return path;
 }
 
 /* Edit the API keys file */
-R_API void r2ai_apikeys_edit(RCorePluginSession *cps) {
-	RCore *core = cps->core;
-	bool exists = false;
-	char *keys_path = r2ai_apikeys_path (&exists);
-	char *config_dir = r_file_home (".config/r2ai");
-	r_sys_mkdirp (config_dir);
-	free (config_dir);
-	if (!exists) {
-		const char *template = "# API Keys configuration for r2ai\n"
-			"\n"
-			"# Specify your API keys in the format: PROVIDER=KEY\n"
-			"# OpenAI=sk-your-openai-api-key-here\n"
-			"# MISTRAL=your-mistral-api-key-here\n";
-		r_file_dump (keys_path, (const ut8 *)template, strlen (template), 0);
-	}
-	r2ai_cons_editor (core->cons, keys_path, NULL);
+R_API bool r2ai_apikeys_edit(RCorePluginSession *cps) {
+	const char *template = "# API Keys configuration for r2ai\n"
+		"\n"
+		"# Specify your API keys in the format: PROVIDER=KEY\n"
+		"# OpenAI=sk-your-openai-api-key-here\n"
+		"# MISTRAL=your-mistral-api-key-here\n";
+	char *keys_path = r2ai_apikeys_path (NULL);
+	bool ok = r2ai_edit_config_file (cps->core->cons, keys_path, template);
 	free (keys_path);
+	return ok;
 }
 
 static char *r2ai_apikeys_env(const char *provider) {

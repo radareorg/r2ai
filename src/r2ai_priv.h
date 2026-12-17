@@ -134,9 +134,10 @@ static inline char *r2ai_cons_editor_cancelable(RCons *cons, const char *file, c
 	return r_cons_editor (cons, file, str);
 #endif
 }
-static inline char *r2ai_cons_editor(RCons *cons, const char *file, const char *str) {
-	return r2ai_cons_editor_cancelable (cons, file, str, NULL);
-}
+R_IPI bool r2ai_ensure_config_dir(void);
+R_IPI bool r2ai_edit_config_file(RCons *cons, const char *path, const char *defaults);
+R_IPI bool r2ai_cmd_edit(RCorePluginSession *cps, const char *suffix, bool reload);
+R_IPI bool r2ai_wizard_run(RCorePluginSession *cps, bool automatic);
 R_IPI const char *r2ai_model(RConfig *config, const char *provider);
 R_IPI const R2AIProvider *r2ai_get_provider(const char *name);
 R_IPI bool r2ai_is_generate_api(RCore *core);
@@ -157,7 +158,7 @@ R_IPI void r2ai_list_providers(RCore *core, RStrBuf *sb);
 R_IPI char *r2ai_query_context(RCorePluginSession *cps, const char *query);
 R_IPI bool r2ai_cmd_search(RCorePluginSession *cps, const char *query, bool refresh);
 R_API char *r2ai_apikeys_path(bool *exists);
-R_API void r2ai_apikeys_edit(RCorePluginSession *cps);
+R_API bool r2ai_apikeys_edit(RCorePluginSession *cps);
 R_API char *r2ai_apikeys_get(const char *provider);
 
 /* vertex.c */
@@ -171,7 +172,7 @@ R_API bool r2ai_claw_exists(void);
 R_API char *r2ai_claw_system_prompt(const char *base);
 R_API void r2ai_claw_create(RCorePluginSession *cps, const char *user_extra);
 R_API void r2ai_claw_show(RCorePluginSession *cps);
-R_IPI void r2ai_claw_update_file(RCorePluginSession *cps, char selector, bool reset);
+R_IPI bool r2ai_claw_update_file(RCorePluginSession *cps, char selector, bool reset);
 R_API void r2ai_claw_edit(RCorePluginSession *cps);
 R_API void r2ai_claw_delete(RCorePluginSession *cps);
 

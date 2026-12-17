@@ -32,7 +32,7 @@ or search local documentation without contacting the model.
 This works even when r2ai.data is disabled.
 .TP
 .B \-E
-Edit the r2ai rc file.
+Edit ~/.config/r2ai/rc, creating the directory and an empty file if needed.
 .TP
 .B \-E?
 Show the available file editing and reset commands.
@@ -41,13 +41,13 @@ Show the available file editing and reset commands.
 Remove the r2ai rc file. The next session starts without its settings.
 .TP
 .B \-EI, \-Ei
-Edit IDENTITY.md.
+Edit IDENTITY.md, starting with the built-in identity if the file is missing.
 .TP
 .B \-EI\-, \-Ei\-
 Remove the custom IDENTITY.md to restore the default identity.
 .TP
 .B \-ES, \-Es
-Edit SOUL.md.
+Edit SOUL.md, starting with the built-in behavior if the file is missing.
 .TP
 .B \-ES\-, \-Es\-
 Remove the custom SOUL.md to restore the default behavior.
@@ -86,6 +86,15 @@ Launch the interactive setup wizard.
 Query the selected provider. Omit the query to enter the chat REPL.
 .SH RADARE2 PLUGIN
 The following options apply to the r2ai command inside radare2.
+.TP
+.B \-ide
+Edit both personality files, starting with the built-in defaults for missing files.
+.TP
+.B \-id \fI[hint]\fR
+Generate missing personality files with the model and keep existing files.
+.TP
+.B \-id\-
+Remove both personality files.
 .TP
 .B \-i \fIfile\fR \fIquery\fR
 Read the file as text and include its contents in the question.

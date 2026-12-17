@@ -30,7 +30,7 @@ static void show_help() {
 		"  -e data=true Include matching local documentation in questions\n"
 		"  -e data.path=<dir> Choose the Markdown and text directory (~/.config/r2ai/docs)\n"
 		"  -S [text]    Show the local index or search it without calling the model\n"
-		"  -E           Edit the r2ai rc file\n"
+		"  -E           Create or edit the r2ai rc file\n"
 		"  -E?          Show help for editing and resetting r2ai files\n"
 		"  -K           Edit the API keys file\n"
 		"  -w           Launch interactive setup wizard\n");
@@ -42,7 +42,7 @@ static void show_version() {
 
 static void r2ai_repl(RCorePluginSession *cps) {
 	RCore *core = cps->core;
-	r2ai_wizard_autorun (core);
+	r2ai_wizard_run (cps, true);
 	r_line_set_prompt (core->cons->line, "[r2ai]> ");
 	while (true) {
 		const char *input = r_line_readline (core->cons);
@@ -191,26 +191,15 @@ int main(int argc, const char **argv) {
 			}
 			break;
 		case 'E':
-			if (*opt.place) {
-				char *command = r_str_newf ("-E%s", opt.place);
-				cmd_r2ai (&cps, command);
-				free (command);
-				r_cons_flush (core->cons);
-			} else {
-				char *rc_path = r_file_home (".config/r2ai/rc");
-				r2ai_cons_editor (core->cons, rc_path, NULL);
-				free (rc_path);
-			}
+			status = r2ai_cmd_edit (&cps, opt.place, false)? 0: 1;
+			r_cons_flush (core->cons);
 			goto beach;
 		case 'K':
-			{
-				r2ai_apikeys_edit (&cps);
-				goto beach;
-			}
-			break;
+			status = r2ai_apikeys_edit (&cps)? 0: 1;
+			goto beach;
 		case 'w':
 			{
-				r2ai_wizard (core);
+				r2ai_wizard_run (&cps, false);
 				goto beach;
 			}
 			break;

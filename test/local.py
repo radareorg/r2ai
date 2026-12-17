@@ -36,8 +36,43 @@ class Handler(BaseHTTPRequestHandler):
             pass  # The client timed out.
 
 
+def test_editors(cli, workdir, env):
+    config = Path(workdir) / ".config" / "r2ai"
+
+    def edit(flag):
+        return subprocess.run([cli, flag], cwd=workdir, env=env, capture_output=True, timeout=10, text=True)
+
+    for flag in ("-E-", "-ES-", "-Ei-"):
+        assert edit(flag).returncode == 0
+    assert not config.exists()
+    for flag, name, template in [("-ES", "SOUL.md", "- Answer"), ("-EI", "IDENTITY.md", "- Name:"),
+                                 ("-E", "rc", ""), ("-K", "apikeys.txt", "# API Keys")]:
+        path = config / name
+        result = edit(flag)
+        assert result.returncode == 0 and list(config.iterdir()) == [path], result
+        text = path.read_text()
+        assert text.startswith(template) and text.splitlines()[-1] == "# edited", text
+        if name == "rc":
+            assert text == "# edited\n"
+        path.write_text("# custom\n")
+        assert edit(flag).returncode == 0
+        assert path.read_text() == "# custom\n# edited\n"
+        path.unlink()
+        config.rmdir()
+    config.write_text("blocked")
+    assert edit("-E").returncode != 0 and config.read_text() == "blocked"
+    config.unlink()
+    (config / "SOUL.md").mkdir(parents=True)
+    assert edit("-ES").returncode != 0
+    (config / "SOUL.md").rmdir()
+    config.rmdir()
+
+
 def test(cli, plugin, server, workdir):
-    env = dict(PATH=os.environ["PATH"], HOME=workdir, XDG_CONFIG_HOME=workdir, NO_PROXY="127.0.0.1")
+    env = dict(PATH=os.environ["PATH"], HOME=workdir, XDG_CONFIG_HOME=workdir, NO_PROXY="127.0.0.1",
+               EDITOR="sh ./editor")
+    (Path(workdir) / "editor").write_text('echo "# edited" >> "$1"\n')
+    test_editors(cli, workdir, env)
     url = f"http://127.0.0.1:{server.server_port}/v1"
     server.requests = []
     server.status = 200
@@ -143,6 +178,28 @@ def test(cli, plugin, server, workdir):
             run()
             run(f"L {plugin}")
             assert run("r2ai -m") == "gpt-oss:20b"
+            config = Path(workdir) / ".config" / "r2ai"
+            soul, identity = config / "SOUL.md", config / "IDENTITY.md"
+            run("e scr.interactive=true")
+            run("r2ai -Es")
+            assert soul.read_text().endswith("# edited\n") and not identity.exists()
+            run("r2ai -Es-")
+            run("r2ai -Ei")
+            assert identity.read_text().endswith("# edited\n") and not soul.exists()
+            run("r2ai -id-")
+            run("r2ai -ide")
+            assert all(p.read_text().endswith("# edited\n") for p in (identity, soul))
+            identity.write_text("# custom\n")
+            run("r2ai -ES-")
+            run("r2ai -ide")
+            assert identity.read_text() == "# custom\n# edited\n" and soul.exists()
+            (Path(workdir) / "editor").write_text('echo "-m from-rc" >> "$1"\n')
+            run("r2ai -E")
+            assert run("r2ai -m") == "from-rc"
+            run("r2ai -E-")
+            assert not (config / "rc").exists()
+            run("e scr.interactive=false")
+            run("r2ai -e model=")
             run("r2ai -p anthropic")
             assert run("r2ai -m").startswith("claude-")
             run("r2ai -m explicit")
@@ -155,6 +212,15 @@ def test(cli, plugin, server, workdir):
             run("r2ai -m fixture")
             run("r2ai -e markdown=false")
             run("r2ai -e http.max_retries=0")
+            run("r2ai -EI-")
+            original = soul.read_text()
+            before = len(server.requests)
+            run("r2ai -id")
+            run("r2ai -id")
+            assert len(server.requests) == before + 1
+            assert identity.read_text() == "test reply" and soul.read_text() == original
+            run("r2ai -id-")
+            assert not identity.exists() and not soul.exists()
             server.status = 400
             run("r2ai -e async=true")
             run("r2ai hello")

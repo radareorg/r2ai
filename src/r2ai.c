@@ -19,12 +19,12 @@ static RCoreHelpMessage help_msg_r2ai = {
 	"r2ai", " -e (k(=v))", "Same as '-e r2ai.'",
 	"r2ai", " -e data=true", "Include matching local documentation in questions",
 	"r2ai", " -e data.path=<dir>", "Choose the Markdown and text directory (~/.config/r2ai/docs)",
-	"r2ai", " -E", "Edit the r2ai rc file",
+	"r2ai", " -E", "Create or edit the r2ai rc file",
 	"r2ai", " -E?", "Show help for editing and resetting r2ai files",
 	"r2ai", " -K", "Edit the API keys file",
 	"r2ai", " -h", "Show this help message",
 	"r2ai", " -i [file] [query]", "read file and ask the llm with the given query",
-	"r2ai", " -id [hint]", "generate SOUL.md and IDENTITY.md personality files (optional hint)",
+	"r2ai", " -id [hint]", "generate missing SOUL.md and IDENTITY.md files (optional hint)",
 	"r2ai", " -ide", "edit SOUL.md and IDENTITY.md personality files",
 	"r2ai", " -id-", "delete SOUL.md and IDENTITY.md personality files",
 	"r2ai", " -m [model]", "show selected model, list suggested ones, choose one",
@@ -48,11 +48,11 @@ static RCoreHelpMessage help_msg_r2ai = {
 static RCoreHelpMessage help_msg_r2ai_E = {
 	"Usage:", "r2ai", " -E[?IS][-]",
 	"r2ai", " -E?", "Show this help message",
-	"r2ai", " -E", "Edit the r2ai rc file",
+	"r2ai", " -E", "Create or edit the r2ai rc file",
 	"r2ai", " -E-", "Reset the r2ai rc file",
-	"r2ai", " -EI", "Edit IDENTITY.md (also -Ei)",
+	"r2ai", " -EI", "Create or edit IDENTITY.md (also -Ei)",
 	"r2ai", " -EI-", "Reset IDENTITY.md (also -Ei-)",
-	"r2ai", " -ES", "Edit SOUL.md (also -Es)",
+	"r2ai", " -ES", "Create or edit SOUL.md (also -Es)",
 	"r2ai", " -ES-", "Reset SOUL.md (also -Es-)",
 	NULL
 };
@@ -344,7 +344,7 @@ static void cmd_r2ai_repl(RCorePluginSession *cps) {
 	RConfigHold *hold = r_config_hold_new (core->config);
 	r_config_hold (hold, "r2ai.clippy", NULL);
 	r_config_set_b (core->config, "r2ai.clippy", true);
-	r2ai_wizard_autorun (core);
+	r2ai_wizard_run (cps, true);
 	RStrBuf *sb = r_strbuf_new ("");
 	while (true) {
 		r_line_set_prompt (core->cons->line, "[r2ai]> ");
@@ -468,34 +468,68 @@ static bool load_r2airc(RCorePluginSession *cps) {
 	return true;
 }
 
-static void cmd_r2ai_edit(RCorePluginSession *cps, const char *suffix) {
+R_IPI bool r2ai_ensure_config_dir(void) {
+	char *dir = r_file_home (".config/r2ai");
+	bool ok = dir && r_sys_mkdirp (dir) && r_file_is_directory (dir);
+	if (!ok) {
+		R_LOG_ERROR ("Cannot create configuration directory %s", dir? dir: "~/.config/r2ai");
+	}
+	free (dir);
+	return ok;
+}
+
+R_IPI bool r2ai_edit_config_file(RCons *cons, const char *path, const char *defaults) {
+	if (!path) {
+		R_LOG_ERROR ("Cannot resolve configuration file path");
+		return false;
+	}
+	if (r_file_exists (path)) {
+		defaults = NULL;
+	} else if (r_file_is_directory (path)) {
+		R_LOG_ERROR ("Cannot edit %s because it is a directory", path);
+		return false;
+	} else if (!r2ai_ensure_config_dir ()) {
+		return false;
+	}
+	bool canceled = false;
+	char *edited = r2ai_cons_editor_cancelable (cons, path, defaults, &canceled);
+	bool saved = edited && !canceled;
+	free (edited);
+	return saved;
+}
+
+R_IPI bool r2ai_cmd_edit(RCorePluginSession *cps, const char *suffix, bool reload) {
 	RCore *core = cps->core;
 	const bool reset_rc = *suffix == '-' && !*r_str_trim_head_ro (suffix + 1);
 	if (reset_rc || !*suffix || IS_WHITESPACE (*suffix)) {
 		char *path = r_file_home (".config/r2ai/rc");
+		bool ok = true;
 		if (!reset_rc) {
-			free (r2ai_cons_editor (core->cons, path, NULL));
-			load_r2airc (cps);
+			ok = r2ai_edit_config_file (core->cons, path, "");
+			if (ok && reload) {
+				load_r2airc (cps);
+			}
 		} else if (!path || !r_file_exists (path)) {
 			r_cons_println (core->cons, "No r2ai rc file to reset.");
 		} else if (r_file_rm (path)) {
 			r_cons_printf (core->cons, "Deleted %s\n", path);
 		} else {
 			R_LOG_ERROR ("Cannot delete %s", path);
+			ok = false;
 		}
 		free (path);
-		return;
+		return ok;
 	}
 	char selector = tolower ((unsigned char)*suffix);
 	if (selector == 'i' || selector == 's') {
 		const bool reset = suffix[1] == '-';
 		const char *tail = r_str_trim_head_ro (suffix + (reset? 2: 1));
 		if (!*tail) {
-			r2ai_claw_update_file (cps, selector, reset);
-			return;
+			return r2ai_claw_update_file (cps, selector, reset);
 		}
 	}
 	r2ai_cmd_help (core, help_msg_r2ai_E);
+	return *suffix == '?';
 }
 
 static bool cmd_r2ai_id(RCorePluginSession *cps, const char *input) {
@@ -521,11 +555,11 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	if (!*input || *input == '?' || r_str_startswith (input, "-h")) {
 		r2ai_cmd_help (core, help_msg_r2ai);
 	} else if (r_str_startswith (input, "-w")) {
-		r2ai_wizard (core);
+		r2ai_wizard_run (cps, false);
 	} else if (r_str_startswith (input, "-K")) {
 		r2ai_apikeys_edit (cps);
 	} else if (r_str_startswith (input, "-E")) {
-		cmd_r2ai_edit (cps, input + 2);
+		r2ai_cmd_edit (cps, input + 2, true);
 	} else if (r_str_startswith (input, "-e")) {
 		const char *arg = r_str_trim_head_ro (input + 2);
 		// Avoid parsing settings such as data.path=~/docs as shell filters.
