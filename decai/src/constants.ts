@@ -42,7 +42,8 @@ Use 'api=openapi' (alias 'vllm') to connect without sending OPENAI_API_KEY.
 * 'decai -e apitype=chat|generate' choose the Ollama API endpoint (default: chat)
 * 'decai -e headers=Authorization: Bearer ...\\nUser-Agent: curl/8.7.1' add or override HTTP headers
 * "export DECAI_HEADERS='Authorization: Bearer ...\\nUser-Agent: curl/8.7.1'" set extra headers from the environment
-* 'decai -e http=auto|r2|curl' select the HTTP transport (default: auto, prefers r2.http)
+* 'decai -e http=auto|r2|curl' select the HTTP transport (default: auto)
+* 'auto' prefers curl for plain HTTP generation when available outside the sandbox, and r2.http otherwise
 * 'decai -e timeout=0' disable curl timeouts, or set a positive number of seconds
 
 * 'decai -e deterministic=true' to remove randomness from decompilation responses

@@ -14,21 +14,37 @@ function shellEscape(arg: string): string {
   return `'${arg.replace(/'/g, `'"'"'`)}'`;
 }
 
+function selectTransport({ method, url }: HttpRequestOptions): "r2" | "curl" {
+  if (state.http !== "auto") return state.http;
+  if (!r2.http) return "curl";
+
+  // Native plain HTTP can time out after one second during generation.
+  // Choose before sending so we never retry a denied or in-flight POST.
+  if (
+    method === "POST" && /^http:\/\//i.test(url) &&
+    r2.call("e cfg.sandbox").trim() === "false" &&
+    r2.call("which curl").trim()
+  ) {
+    return "curl";
+  }
+  return "r2";
+}
+
 function executeRequest(options: HttpRequestOptions): string {
   const { method, url, headers, payload } = options;
   const requestHeaders = mergeHeaders(
     ["Content-Type: application/json"],
     headers,
   );
-  if (state.http !== "curl") {
-    if (r2.http) {
-      return r2.http(method, url, requestHeaders.join("\n"), payload ?? "").body;
-    }
-    if (state.http === "r2") {
+  const transport = selectTransport(options);
+  debugLog(`HTTP ${method} via ${transport}`);
+  if (transport === "r2") {
+    if (!r2.http) {
       throw new Error("r2.http is not available in this runtime");
     }
+    return r2.http(method, url, requestHeaders.join("\n"), payload ?? "").body;
   }
-  const cmdParts = ["curl", "-s"];
+  const cmdParts = ["curl", "-sS"];
   if (state.timeout > 0) {
     cmdParts.push("--max-time", String(state.timeout));
   }
@@ -38,15 +54,11 @@ function executeRequest(options: HttpRequestOptions): string {
     if (!payload) throw new Error("Payload required for POST requests");
     const tmpfile = r2.fdump(payload);
     cmdParts.push("--data-binary", "@" + shellEscape(tmpfile), shellEscape(url));
-    const cmd = cmdParts.join(" ") + "; rm " + shellEscape(tmpfile);
-    debugLog(cmd);
-    return r2.syscmds(cmd);
-  } else {
-    cmdParts.push(shellEscape(url));
-    const cmd = cmdParts.join(" ");
-    debugLog(cmd);
-    return r2.syscmds(cmd);
+    return r2.syscmds(cmdParts.join(" ") + " 2>&1; rm " + shellEscape(tmpfile));
   }
+  cmdParts.push(shellEscape(url));
+  // syscmds discards output on a nonzero exit, including curl's diagnostic.
+  return r2.syscmds(cmdParts.join(" ") + " 2>&1 || true");
 }
 
 function parseNdjson(output: string): HttpResponse | null {
