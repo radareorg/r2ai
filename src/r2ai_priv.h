@@ -53,6 +53,11 @@ typedef enum {
 	R2AI_TASK_AUTO,
 } R2AITaskKind;
 
+typedef struct {
+	RLineBuffer input;
+	int scroll;
+} R2AIChat;
+
 typedef struct r2ai_task_t {
 	int id;
 	R2AITaskKind kind;
@@ -66,6 +71,8 @@ typedef struct r2ai_task_t {
 	char *acp_cwd;
 	R2AIACP *acp;
 	RList *messages; /* R2AI_Message * - owned conversation */
+	const R2AI_Message *prompt; /* current user message, borrowed from messages */
+	R2AIChat *chat; /* editor state for an open visual tab */
 	RList *tools; /* R2AI_Tool * - borrows built-ins and frontend_tools */
 	RList *frontend_tools; /* R2AI_Tool * - snapshot owned by this task */
 	int max_runs;
@@ -97,8 +104,11 @@ typedef struct r2ai_task_queue_t {
 	RList *tasks;
 	RThreadLock *lock;
 	int next_id;
+	int visual_id;
+	R2AIChat blank;
 } R2AITaskQueue;
 
+R_IPI bool r2ai_visual(RCorePluginSession *cps);
 R_IPI void r2ai_async_init(R2AI_State *state);
 R_IPI void r2ai_async_fini(R2AI_State *state);
 R_IPI char *r2ai_apply_offsets(const char *source, const char *answer);

@@ -71,6 +71,7 @@ See the [onboarding guide](doc/onboard.md) to start with an ACP agent or a direc
 
 - Adds the **r2ai** command to the radare2 shell: `r2 -qc r2ai`
 - You can also run the wrapper in $PATH: `r2pm -r r2ai`
+- Use [visual chat](src/README.md#visual-chat) with `r2ai -V`. Press Ctrl+N for another conversation, Tab to switch and Esc to return to the prompt while replies continue.
 
 Drop your API keys in environment variables or use the configuration file:
 

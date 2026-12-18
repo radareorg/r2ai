@@ -73,6 +73,7 @@ OBJS+=wizard.o
 
 # headers and included sources change object layouts: never link stale objects
 $(OBJS): $(wildcard *.h)
+async.o: visual.inc.c
 http.o: $(wildcard http/*.inc.c)
 
 all: $(OBJS) r2check

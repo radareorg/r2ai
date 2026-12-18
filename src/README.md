@@ -45,6 +45,8 @@ Usage: r2ai   [-args] [...]
 | r2ai -qj                list available query prompts in JSON
 | r2ai -q [name] (inst)   run predefined prompt with optional instructions
 | r2ai -r                 enter the chat repl
+| r2ai -v                 show the plugin version
+| r2ai -V                 open tabbed visual chat
 | r2ai -w                 launch the interactive setup wizard
 | r2ai -L                 show chat logs (See -Lj for json)
 | r2ai -L-[N]             delete the last (or N last messages from the chat history)
@@ -54,6 +56,29 @@ Usage: r2ai   [-args] [...]
 | r2ai [query]            query the selected model+provider with the given query
 [0x100003f58]> 
 ```
+
+## Visual chat
+
+Run `r2ai-V` or `r2ai -V` inside radare2. Type at the bottom and press
+Enter to send. Replies appear on the left and your messages on the right.
+The background of your messages follows the theme's `linehl` color.
+
+| Key | Action |
+| --- | --- |
+| Ctrl+N | Go to the new chat tab |
+| Tab or Shift+Tab | Switch tabs, keeping each draft and scroll position |
+| Up, Down, Page Up, Page Down | Scroll through the conversation |
+| End | Jump to the latest message |
+| Esc or Ctrl+D | Return to the prompt and keep requests running |
+
+Each tab has its own history. A `*` marks a running request, `?` means a
+tool is waiting and `!` marks an error. For a tool approval, review the
+arguments and enter `/yes` or `/no`. Use `/close` to remove a finished chat.
+
+Visual chat uses the [async queue](../doc/advanced.md#async-conversations)
+even when `r2ai.async` is off. Reopen it in the same process to pick up where
+you left off. From the standalone `r2ai -V` command, Esc returns to the
+r2ai REPL. Type `-V` there to resume.
 
 ## Query Prompts
 
@@ -234,59 +259,6 @@ The fgets function is being called with a second argument of 0x100, which specif
 ```
 
 Note that the context is **reset between each direct query**. For example, the context of the second command `r2ai -d what is input buffer size?` does not contain the request/response of the first `r2ai -d`.
-
-- Find vulnerabilities: `r2ai -V`
-
-```
-[0x00001303]> r2ai -V
-# Vulnerability Analysis
-
-## Identified Vulnerabilities
-
-1. **Buffer Overflow Risk**: The program uses `fgets()` with a 256-byte buffer to read user input, but doesn't validate if the substitute function's target buffer can handle this much data.
-
-2. **Lack of Input Validation**: There appears to be no validation of the input character range, which could lead to unexpected behavior if special characters are used.
-
-3. **Predictable Encryption**: The cipher uses a hardcoded key "QWERTYUIOPASDFGHJKLZXCVBNM", making it trivially breakable.
-
-4. **Insufficient Memory Handling**: No verification that memory allocations succeed before use.
-
-## Sample Exploit
-
-```python
-# Buffer overflow exploit example
-from pwn import *
-
-# Connect to the target (adjust as needed)
-p = process('./cipher_program')
-
-# Create payload: 256 'A's + return address override
-payload = b"A" * 256 + p64(0x4141414141414141)  # Example address
-
-# Send the payload
-p.sendlineafter(b"Enter text to encrypt: ", payload)
-p.interactive()
-```
-
-## Security Recommendations
-
-1. **Implement Buffer Size Checks**: Ensure that destination buffers are large enough for the operation and implement bounds checking.
-
-2. **Input Validation**: Validate all user inputs for expected character ranges and length.
-
-3. **Dynamic Key Generation**: Use cryptographically secure random number generators to create unique keys for each session.
-
-4. **Memory Safety**: Use secure memory allocation practices with proper error handling.
-
-5. **Modern Cryptography**: Replace the simple substitution cipher with standard cryptographic libraries (e.g., OpenSSL).
-
-6. **Stack Protection**: Compile with stack canaries (`-fstack-protector-all`) and address space layout randomization (ASLR).
-
-7. **Error Handling**: Implement proper error checking and graceful failure mechanisms.
-
-8. **Secure Coding Practices**: Follow guidelines like OWASP for secure coding standards.
-```
-
 
 - Automatic mode: `r2ai -a query`. In the auto mode, r2ai offers use of tools.
 

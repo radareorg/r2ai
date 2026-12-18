@@ -8,6 +8,18 @@ r2ai \- AI assistant for radare2
 r2ai is an AI-powered plugin and command-line tool for radare2 that provides assistance with reverse engineering tasks, including decompilation, function analysis, vulnerability detection, and more. It integrates with various LLM providers like OpenAI, Anthropic, and Ollama.
 .SH OPTIONS
 .TP
+.B \-v
+Print the r2ai version.
+.TP
+.B \-V
+Open visual chat. Type a message and press Enter to send it in the background.
+Use Ctrl+N for a new conversation, Tab or Shift+Tab to switch tabs, and
+Up, Down, Page Up or Page Down to scroll. End jumps to the latest reply.
+Use /yes or /no to answer a tool approval request and /close to remove
+a finished chat.
+Esc returns to radare2 or the standalone REPL and leaves requests running.
+Enter \fB\-V\fR again in the same session to resume.
+.TP
 .B \-d
 Decompile the current function.
 .TP

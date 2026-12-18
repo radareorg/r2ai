@@ -36,6 +36,15 @@ existing file and generates only the missing one.
 Async mode runs requests in the background so the radare2 prompt stays usable
 while the model works.
 
+Open `r2ai -V` to see the queue as chat tabs. Press Ctrl+N to start a new
+conversation, Tab to switch and Esc to leave. Visual chat runs requests in
+the background without changing `r2ai.async`. A follow-up in the same tab
+keeps its task ID. Status listings retain tabs you have opened, even with
+`r2ai.async.purge=true`. Use `/close` in a finished tab or `r2ai -sp` at the
+prompt to remove finished conversations. Tabs last for the current process.
+
+To queue work from the radare2 prompt, enable async mode first.
+
 ```text
 r2ai -e async=true
 r2ai -e async.purge=false

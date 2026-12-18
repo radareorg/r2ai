@@ -9,6 +9,8 @@
 // clang-format off
 static RCoreHelpMessage help_msg_r2ai = {
 	"Usage:", "r2ai", " [-args] [...]",
+	"r2ai", " -v", "Show the plugin version",
+	"r2ai", " -V", "Open tabbed visual chat (Esc returns to radare2)",
 	"r2ai", " -w", "Launch the interactive setup wizard",
 	"r2ai", " -d", "Decompile current function",
 	"r2ai", " -d [query]", "Ask a question on the current function",
@@ -554,6 +556,10 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 	}
 	if (!*input || *input == '?' || r_str_startswith (input, "-h")) {
 		r2ai_cmd_help (core, help_msg_r2ai);
+	} else if (!strcmp (input, "-v")) {
+		r_cons_println (core->cons, "r2ai " R2AI_VERSION);
+	} else if (!strcmp (input, "-V")) {
+		r2ai_visual (cps);
 	} else if (r_str_startswith (input, "-w")) {
 		r2ai_wizard_run (cps, false);
 	} else if (r_str_startswith (input, "-K")) {

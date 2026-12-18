@@ -68,6 +68,94 @@ def test_editors(cli, workdir, env):
     config.rmdir()
 
 
+def test_visual(plugin, server, url, workdir, env):
+    import fcntl
+    import struct
+    import termios
+
+    pending = threading.Event()
+    release = threading.Event()
+
+    def reply(request):
+        last = request["messages"][-1]
+        question = last["content"]
+        if last["role"] == "tool":
+            return answer("tool replied " + question)
+        if question == "tool":
+            call = {"id": "test", "type": "function", "function": {
+                "name": "r2cmd", "arguments": json.dumps({"command": "?e confirmed"})}}
+            return {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}}]}
+        if question == "first":
+            pending.set()
+            release.wait(10)
+            return answer("background reply")
+        if question == "second":
+            return answer("\n".join(f"line {i}" for i in range(20)))
+        return answer("follow-up reply")
+
+    server.reply = reply
+    master, slave = os.openpty()
+    fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 12, 72, 0, 0))
+    args = ["r2", "-NN", "-e", "scr.color=0", "-c", f"L {plugin}", "-c", "r2ai -p lmstudio",
+            "-c", f"r2ai -b {url}", "-c", "r2ai -m fixture", "-c", "r2ai -e async.r2cmd=true",
+            "-c", "r2ai-V", "--"]
+    output = bytearray()
+
+    def expect(token):
+        deadline = time.monotonic() + 8
+        while token not in output:
+            left = deadline - time.monotonic()
+            assert left > 0 and select.select([master], [], [], left)[0], (token, output[-1000:])
+            data = os.read(master, 8192)
+            assert data
+            output.extend(data)
+        end = output.index(token) + len(token)
+        seen = bytes(output[:end])
+        del output[:end]
+        return seen
+
+    with subprocess.Popen(args, cwd=workdir, env=env, stdin=slave, stdout=slave, stderr=slave) as r2:
+        try:
+            expect(b"Tab switch")
+            os.write(master, b"first\r")
+            assert pending.wait(5)
+            os.write(master, b"draft\x0esecond\r")
+            view = expect(b"line 19")
+            assert b"1* first" in view and b" " * 64 + b"first " in view
+            os.write(master, b"\x1b[5~")
+            expect(b"End latest")
+            os.write(master, b"\x1b[Z")
+            expect(b"> draft")
+            os.write(master, b"\x1b")
+            expect(b"]>")
+            release.set()
+            os.write(master, b"r2ai -sa\rr2ai -sj\r")
+            expect(b'"response":"background reply"')
+            os.write(master, b"r2ai -V\r")
+            expect(b"background reply")
+            expect(b"> draft")
+            os.write(master, " \u00e9\x7fagain\r".encode())
+            expect(b"follow-up reply")
+            assert [m["content"] for m in server.requests[-1]["messages"] if m["role"] != "system"] == [
+                "first", "background reply", "draft again"]
+            os.write(master, b"/close\r")
+            expect(b"[2 second]")
+            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 50, 0, 0))
+            expect(b"\x1b[16;3H")
+            os.write(master, b"\x0etool\r")
+            assert b"?e confirmed" in expect(b"/yes approve")
+            os.write(master, b"/yes\r")
+            assert b"?e confirmed" not in expect(b"tool replied confirmed")
+            os.write(master, b"\x04q!\r")
+            assert r2.wait(timeout=5) == 0
+        finally:
+            release.set()
+            if r2.poll() is None:
+                r2.kill()
+            os.close(slave)
+            os.close(master)
+
+
 def test(cli, plugin, server, workdir):
     env = dict(PATH=os.environ["PATH"], HOME=workdir, XDG_CONFIG_HOME=workdir, NO_PROXY="127.0.0.1",
                EDITOR="sh ./editor")
@@ -76,6 +164,8 @@ def test(cli, plugin, server, workdir):
     url = f"http://127.0.0.1:{server.server_port}/v1"
     server.requests = []
     server.status = 200
+    test_visual(plugin, server, url, workdir, env)
+    server.requests.clear()
     server.reply = answer("test reply")
 
     def call(*args, chat=None):
@@ -83,6 +173,9 @@ def test(cli, plugin, server, workdir):
                                "-e", "http.max_retries=0", *args], cwd=workdir, env=env,
                               input=chat, capture_output=True, timeout=10, text=True)
 
+    version = call("-v").stdout.strip()
+    assert version.startswith("r2ai ")
+    assert call("-V", chat="").returncode == 1
     chat = call("-e", "wizard=false", chat="query 1\n-m second\nquery 2\n-R\nquery 3\n")
     assert chat.returncode == 0
     assert [(r["model"], len(r["messages"])) for r in server.requests] == [
@@ -177,6 +270,8 @@ def test(cli, plugin, server, workdir):
         try:
             run()
             run(f"L {plugin}")
+            assert run("r2ai-v") == run("r2ai -v") == version
+            assert run("r2ai -V") == ""
             assert run("r2ai -m") == "gpt-oss:20b"
             config = Path(workdir) / ".config" / "r2ai"
             soul, identity = config / "SOUL.md", config / "IDENTITY.md"

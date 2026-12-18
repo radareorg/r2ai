@@ -1,0 +1,565 @@
+/* r2ai - Copyright 2026 - pancake */
+
+#include <unistd.h>
+
+typedef struct {
+	RCons *cons;
+	RConsPrintablePalette *pal;
+	const char *reset;
+	int width, height;
+	int id;
+	R2AITaskState state;
+	ut64 sequence;
+	int messages;
+	char *tabs;
+	RList *lines;
+	const char *notice;
+} ChatView;
+
+static int chat_width(const char *s) {
+#if R2_VERSION_NUMBER >= 60006
+	return r_str_display_width (s);
+#else
+	return r_str_len_utf8 (s);
+#endif
+}
+
+/* Only the palette may emit terminal controls. */
+static char *chat_text(const char *text) {
+	char *s = strdup (r_str_get (text));
+	r_str_ansi_strip (s);
+	char *p;
+	for (p = s; *p; p++) {
+		if (((ut8)*p < ' ' && *p != '\n') || *p == 127) {
+			*p = ' ';
+		}
+	}
+	return s;
+}
+
+static void chat_message(ChatView *v, const char *text, bool user, const char *color) {
+	if (R_STR_ISEMPTY (text)) {
+		return;
+	}
+	char *plain = chat_text (text);
+	char *wrapped = r_str_wrap (plain, user? v->width * 3 / 4: v->width - 2);
+	free (plain);
+	if (R_STR_ISEMPTY (wrapped)) {
+		free (wrapped);
+		return;
+	}
+	RList *lines = r_str_split_list (wrapped, "\n", 0);
+	RListIter *it;
+	char *line;
+	int width = 0;
+	if (user) {
+		r_list_foreach (lines, it, line) {
+			int len = chat_width (line);
+			width = R_MAX (width, len);
+		}
+	}
+	if (!r_list_empty (v->lines)) {
+		r_list_append (v->lines, strdup (""));
+	}
+	r_list_foreach (lines, it, line) {
+		if (user) {
+			int pad = width - chat_width (line);
+			r_list_append (v->lines, r_str_newf ("%*s%s%s %s%*s %s",
+				v->width - width - 2, "", v->pal? v->pal->linehl: "",
+				v->pal? v->pal->input: "", line, pad, "", v->reset));
+		} else {
+			r_list_append (v->lines, r_str_newf (" %s%s%s", color, line, v->reset));
+		}
+	}
+	r_list_free (lines);
+	free (wrapped);
+}
+
+/* Reflow only when the selected conversation or terminal width changes.
+ * The worker substitutes retrieval context into the current prompt during
+ * requests. Its immutable title is the question the user actually typed. */
+static void chat_history(ChatView *v, R2AITask *t) {
+	r_list_purge (v->lines);
+	if (!t) {
+		return;
+	}
+	RListIter *it;
+	R2AI_Message *m;
+	r_list_foreach (t->messages, it, m) {
+		if (!strcmp (m->role, "user")) {
+			chat_message (v, m == t->prompt? t->title: m->content, true, "");
+		} else if (!strcmp (m->role, "assistant")) {
+			chat_message (v, m->content, false, "");
+		}
+	}
+	if (t->state == R2AI_TASK_ERROR) {
+		chat_message (v, t->error, false, v->pal? v->pal->invalid: "");
+	} else if (t->state == R2AI_TASK_WAIT_APPROVE || t->state == R2AI_TASK_WAIT_FRONTEND) {
+		char *tool = r_str_newf ("%s %s", t->pending_tool_name, r_str_get (t->pending_tool_args));
+		chat_message (v, tool, false, v->pal? v->pal->help: "");
+		free (tool);
+	} else if (!is_done (t->state)) {
+		chat_message (v, "Thinking...", false, v->pal? v->pal->help: "");
+	}
+}
+
+static const char *chat_badge(R2AITaskState st) {
+	if (st == R2AI_TASK_WAIT_APPROVE || st == R2AI_TASK_WAIT_FRONTEND) {
+		return "?";
+	}
+	return st == R2AI_TASK_COMPLETE? "": is_done (st)? "!": "*";
+}
+
+/* Tab zero is the empty composer. Keep the selected tab on screen. */
+static char *chat_tabs(ChatView *v, R2AITaskQueue *q, int active) {
+	int count = r_list_length (q->tasks) + 1;
+	int visible = R_MIN (count, R_MAX (1, (v->width - 5) / 16));
+	int first = R_MIN (R_MAX (0, active - visible / 2), count - visible);
+	int size = R_MIN (24, (v->width - 5) / visible);
+	RStrBuf *sb = r_strbuf_new ("r2ai ");
+	RListIter *it = r_list_get_nth (q->tasks, first);
+	int i;
+	for (i = first; i < first + visible; i++) {
+		bool selected = i == active;
+		char *label = NULL;
+		if (it) {
+			R2AITask *t = it->data;
+			task_lock (t);
+			const R2AI_Message *m = r_list_first (t->messages);
+			const char *title = m && m != t->prompt? m->content: t->title;
+			char *short_title = r_str_ndup (r_str_get (title), 128);
+			short_title[strcspn (short_title, "\r\n")] = 0;
+			char *plain = chat_text (short_title);
+			label = r_str_newf ("%d%s %s", t->id, chat_badge (t->state), plain);
+			free (plain);
+			free (short_title);
+			task_unlock (t);
+			it = it->n;
+		}
+		char *name = r_str_ansi_crop (label? label: "+ New", 0, 0, size - 3, 1);
+		r_str_trim (name);
+		r_strbuf_appendf (sb, "%s%c%s%c%s ", selected && v->pal? v->pal->prompt: "",
+			selected? '[': ' ', name, selected? ']': ' ', v->reset);
+		free (name);
+		free (label);
+	}
+	return r_strbuf_drain (sb);
+}
+
+static const char *chat_hint(ChatView *v, R2AIChat *chat) {
+	if (v->notice) {
+		return v->notice;
+	}
+	if (chat->scroll) {
+		return "Up/Down scroll   End latest   Tab switch   Esc back";
+	}
+	if (v->state == R2AI_TASK_WAIT_APPROVE) {
+		return "Run tool?  /yes approve   /no decline   Esc back";
+	}
+	if (v->state == R2AI_TASK_WAIT_FRONTEND) {
+		return "Waiting for a frontend tool   Tab switch   Esc back";
+	}
+	return "Tab switch   ^N new   Esc back   Up/Down scroll   /close";
+}
+
+static void chat_prompt(ChatView *v, RLineBuffer *b) {
+	RCons *cons = v->cons;
+	char save = b->data[b->index];
+	b->data[b->index] = 0;
+	int pos = chat_width (b->data);
+	b->data[b->index] = save;
+	int left = R_MAX (0, pos - v->width + 3);
+	char *slice = r_str_ansi_crop (b->data, left, 0, left + v->width - 2, 1);
+	r_cons_gotoxy (cons, 1, v->height);
+	r_cons_printf (cons, R_CONS_CLEAR_LINE "%s> %s%s%s", v->pal? v->pal->prompt: "",
+		v->pal? v->pal->input: "", slice, v->reset);
+	r_cons_gotoxy (cons, 3 + pos - left, v->height);
+	free (slice);
+}
+
+static void chat_draw(ChatView *v, R2AIChat *chat) {
+	RCons *cons = v->cons;
+	int rows = v->height - 3;
+	int end = r_list_length (v->lines);
+	chat->scroll = R_MIN (chat->scroll, R_MAX (0, end - rows));
+	int first = R_MAX (0, end - rows - chat->scroll);
+	r_cons_clear00 (cons);
+	r_cons_println (cons, v->tabs);
+	RListIter *it = r_list_get_nth (v->lines, first);
+	int i;
+	for (i = 0; it && i < rows; it = it->n, i++) {
+		r_cons_println (cons, it->data);
+	}
+	char *hint = r_str_ansi_crop (chat_hint (v, chat), 0, 0, v->width - 1, 1);
+	r_cons_gotoxy (cons, 1, v->height - 1);
+	r_cons_printf (cons, " %s%s%s", v->pal? v->pal->help: "", hint, v->reset);
+	free (hint);
+}
+
+/* Refresh idle chats on changes only. Never hold a queue lock while waiting
+ * for input, running a tool or writing to the terminal. */
+static void chat_refresh(ChatView *v, R2AITaskQueue *q, bool redraw, bool typing) {
+	int height;
+	int width = r_cons_get_size (v->cons, &height) - 1;
+	if (width < 16 || height < 4) {
+		if (v->width != width || v->height != height) {
+			r_cons_clear00 (v->cons);
+			r_cons_print (v->cons, "Resize");
+			r_cons_flush (v->cons);
+		}
+		v->width = width;
+		v->height = height;
+		return;
+	}
+	bool resize = width != v->width || height != v->height;
+	v->width = width;
+	v->height = height;
+	queue_lock (q);
+	RListIter *it = NULL;
+	R2AITask *t;
+	int active = 0;
+	r_list_foreach (q->tasks, it, t) {
+		if (t->id == q->visual_id) {
+			break;
+		}
+		active++;
+	}
+	if (!it) {
+		t = NULL;
+		q->visual_id = 0;
+	}
+	char *tabs = chat_tabs (v, q, active);
+	bool changed = !v->tabs || strcmp (tabs, v->tabs);
+	free (v->tabs);
+	v->tabs = tabs;
+	R2AIChat *chat = &q->blank;
+	if (t) {
+		task_lock (t);
+		if (!t->chat) {
+			t->chat = R_NEW0 (R2AIChat);
+		}
+		chat = t->chat;
+	}
+	R2AITaskState state = t? t->state: R2AI_TASK_COMPLETE;
+	ut64 sequence = t? t->tool_sequence: 0;
+	int messages = t? r_list_length (t->messages): 0;
+	if (resize || v->id != q->visual_id || v->state != state || v->messages != messages || v->sequence != sequence) {
+		if (v->id != q->visual_id || v->state != state) {
+			v->notice = NULL;
+		}
+		int old = r_list_length (v->lines);
+		chat_history (v, t);
+		if (v->id == q->visual_id && !resize && chat->scroll) {
+			chat->scroll += R_MAX (0, r_list_length (v->lines) - old);
+		}
+		v->id = q->visual_id;
+		v->state = state;
+		v->messages = messages;
+		v->sequence = sequence;
+		changed = true;
+	}
+	if (t) {
+		task_unlock (t);
+	}
+	if (changed || redraw) {
+		chat_draw (v, chat);
+	}
+	if (changed || redraw || typing) {
+		chat_prompt (v, &chat->input);
+	}
+	queue_unlock (q);
+	if (changed || redraw || typing) {
+		r_cons_flush (v->cons);
+	}
+}
+
+enum {
+	CHAT_PREV = 256,
+	CHAT_UP, CHAT_DOWN, CHAT_PGUP, CHAT_PGDN,
+	CHAT_HOME, CHAT_END, CHAT_DELETE, CHAT_LEFT, CHAT_RIGHT
+};
+
+/* Read complete keys without blocking the refresh loop on a lone Escape. */
+static int chat_key(RCons *cons, char utf8[5]) {
+	int ch = r_cons_readchar_timeout (cons, 150);
+	if (ch == -1) {
+		return -1;
+	}
+#if R2__WINDOWS__
+	if (cons->is_arrow || cons->mouse_event) {
+		switch (r_cons_arrow_to_hjkl (cons, ch)) {
+		case 'k': return CHAT_UP;
+		case 'j': return CHAT_DOWN;
+		case 'K': return CHAT_PGUP;
+		case 'J': return CHAT_PGDN;
+		case 'h': return CHAT_LEFT;
+		case 'l': return CHAT_RIGHT;
+		}
+		return 0;
+	}
+#endif
+	if (ch == R_CONS_KEY_ESC) {
+		ch = r_cons_readchar_timeout (cons, 50);
+		if (ch != '[' && ch != 'O') {
+			return R_CONS_KEY_ESC;
+		}
+		char seq[32] = { 0 };
+		size_t i;
+		for (i = 0; i < sizeof (seq) - 1; i++) {
+			ch = r_cons_readchar_timeout (cons, 50);
+			if (ch < 0 || ch >= '@') {
+				break;
+			}
+			seq[i] = ch;
+		}
+		switch (ch) {
+		case 'A': return CHAT_UP;
+		case 'B': return CHAT_DOWN;
+		case 'C': return CHAT_RIGHT;
+		case 'D': return CHAT_LEFT;
+		case 'Z': return CHAT_PREV;
+		case 'H': return CHAT_HOME;
+		case 'F': return CHAT_END;
+		case 'M':
+			if (r_str_startswith (seq, "<64;")) {
+				return CHAT_UP;
+			}
+			if (r_str_startswith (seq, "<65;")) {
+				return CHAT_DOWN;
+			}
+			break;
+		case '~':
+			switch (atoi (seq)) {
+			case 3: return CHAT_DELETE;
+			case 5: return CHAT_PGUP;
+			case 6: return CHAT_PGDN;
+			}
+		}
+		return 0;
+	}
+	utf8[0] = ch;
+	int size = r_utf8_size ((ut8 *)utf8);
+	int i;
+	for (i = 1; i < size; i++) {
+		utf8[i] = r_cons_readchar_timeout (cons, 50);
+	}
+	utf8[size] = 0;
+	RRune rune = 0;
+	if (r_utf8_decode ((ut8 *)utf8, size, &rune) != size || (rune >= 128 && rune < 160)) {
+		return 0;
+	}
+	return (ut8)ch;
+}
+
+static bool chat_edit(RLineBuffer *b, int key, const char *utf8) {
+	char *p = b->data + b->index;
+	int prev = r_str_utf8_charsize_prev (p, b->index);
+	int next = r_str_utf8_charsize (p);
+	switch (key) {
+	case CHAT_LEFT:
+	case 2: // ^B
+		b->index -= prev;
+		break;
+	case CHAT_RIGHT:
+	case 6: // ^F
+		b->index += next;
+		break;
+	case CHAT_HOME:
+	case 1: // ^A
+		b->index = 0;
+		break;
+	case CHAT_END:
+	case 5: // ^E
+		b->index = b->length;
+		break;
+	case 21: // ^U
+		*b = (RLineBuffer){ 0 };
+		break;
+	case 8:
+	case 127:
+		memmove (p - prev, p, b->length - b->index + 1);
+		b->index -= prev;
+		b->length -= prev;
+		break;
+	case CHAT_DELETE:
+		memmove (p, p + next, b->length - b->index - next + 1);
+		b->length -= next;
+		break;
+	default:
+		if (key >= ' ' && key < 256) {
+			size_t len = strlen (utf8);
+			if (b->length + len >= sizeof (b->data)) {
+				return false;
+			}
+			memmove (p + len, p, b->length - b->index + 1);
+			memcpy (p, utf8, len);
+			b->length += len;
+			b->index += len;
+		}
+	}
+	return true;
+}
+
+static void chat_switch(R2AITaskQueue *q, bool back) {
+	RListIter *it = NULL;
+	R2AITask *t;
+	r_list_foreach (q->tasks, it, t) {
+		if (t->id == q->visual_id) {
+			break;
+		}
+	}
+	it = back? (it? it->p: q->tasks->tail): (it? it->n: q->tasks->head);
+	q->visual_id = it? ((R2AITask *)it->data)->id: 0;
+}
+
+static const char *chat_send(RCorePluginSession *cps, ChatView *v, const char *query) {
+	R2AITaskQueue *q = queue (cps);
+	if (!strcmp (query, "/close")) {
+		if (!is_done (v->state)) {
+			return "Still running. Esc leaves it in the background.";
+		}
+		queue_lock (q);
+		R2AITask *t = find_task_locked (q, v->id);
+		if (t) {
+			chat_switch (q, false);
+			drop_task_locked (q, t);
+		}
+		queue_unlock (q);
+		return NULL;
+	}
+	if (!strcmp (query, "/yes") || !strcmp (query, "/no")) {
+		ToolDecision decision = query[1] == 'y'? R2AI_TOOL_VISUAL_APPROVE: R2AI_TOOL_DECLINE;
+		if (v->state != R2AI_TASK_WAIT_APPROVE || !answer_wait_approve (cps, v->id, v->sequence, decision, false)) {
+			return "No matching tool request";
+		}
+		return NULL;
+	}
+	if (v->id) {
+		if (v->state != R2AI_TASK_COMPLETE) {
+			return is_done (v->state)? "Press ^N to start a new chat": "Waiting for a reply. Press ^N to start another chat.";
+		}
+		return continue_task (cps, v->id, query, true);
+	}
+	R2AITaskKind kind = r_config_get_b (cps->core->config, "r2ai.auto.query")? R2AI_TASK_AUTO: R2AI_TASK_QUERY;
+	R2AITask *t = task_new (cps, kind, query, query, false, NULL);
+	t->chat = R_NEW0 (R2AIChat);
+	submit (cps, t);
+	return NULL;
+}
+
+static bool chat_input(RCorePluginSession *cps, ChatView *v, int key, const char *utf8, bool *redraw) {
+	if (key == R_CONS_KEY_ESC || key == 3 || key == 4) {
+		return false;
+	}
+	if (v->width < 16 || v->height < 4) {
+		return true;
+	}
+	R2AITaskQueue *q = queue (cps);
+	queue_lock (q);
+	R2AITask *t = find_task_locked (q, v->id);
+	if (v->id && !t) {
+		queue_unlock (q);
+		return true;
+	}
+	R2AIChat *chat = t? t->chat: &q->blank;
+	RLineBuffer *b = &chat->input;
+	*redraw = true;
+	bool notice = v->notice != NULL;
+	v->notice = NULL;
+	switch (key) {
+	case 14: // ^N
+		q->visual_id = 0;
+		break;
+	case '\t':
+	case CHAT_PREV:
+		chat_switch (q, key == CHAT_PREV);
+		break;
+	case CHAT_UP:
+	case CHAT_PGUP:
+		chat->scroll += key == CHAT_UP? 1: v->height - 3;
+		break;
+	case CHAT_DOWN:
+	case CHAT_PGDN:
+		chat->scroll = R_MAX (0, chat->scroll - (key == CHAT_DOWN? 1: v->height - 3));
+		break;
+	case CHAT_END:
+		chat->scroll = 0;
+		b->index = b->length;
+		break;
+	case '\r':
+	case '\n':
+		if (*r_str_trim_head_ro (b->data)) {
+			char *query = strdup (b->data);
+			queue_unlock (q);
+			v->notice = chat_send (cps, v, query);
+			free (query);
+			queue_lock (q);
+			t = find_task_locked (q, v->id);
+			if (!v->notice && (t || !v->id)) {
+				chat = t? t->chat: &q->blank;
+				*chat = (R2AIChat){ 0 };
+			}
+		} else {
+			chat->scroll = 0;
+		}
+		break;
+	default:
+		if (chat_edit (b, key, utf8)) {
+			*redraw = notice;
+		} else {
+			v->notice = "Message too long. Edit before sending.";
+		}
+	}
+	queue_unlock (q);
+	return true;
+}
+
+R_IPI bool r2ai_visual(RCorePluginSession *cps) {
+	RCons *cons = cps->core->cons;
+	if (!r_cons_is_interactive (cons) || !isatty (STDIN_FILENO) || !isatty (STDOUT_FILENO)) {
+		R_LOG_ERROR ("Visual chat requires an interactive terminal");
+		return false;
+	}
+	R2AITaskQueue *q = queue (cps);
+	queue_lock (q);
+	if (q->visual_id < 0) {
+		R2AITask *last = r_list_last (q->tasks);
+		q->visual_id = last? last->id: 0;
+	}
+	queue_unlock (q);
+	ChatView v = {
+		.cons = cons,
+		.id = -1,
+		.lines = r_list_newf (free),
+	};
+	bool mouse = cons->mouse;
+	r_cons_flush (cons);
+	r_cons_break_push (cons, NULL, NULL);
+	r_cons_set_cup (true);
+	r_cons_set_raw (cons, true);
+	r_cons_enable_mouse (cons, r_config_get_b (cps->core->config, "scr.wheel"));
+	bool redraw = true, typing = false;
+	while (!r_cons_is_breaked (cons)) {
+		service_tools (cps, false);
+		v.pal = cons->context->color_mode? &cons->context->pal: NULL;
+		v.reset = v.pal? Color_RESET: "";
+		chat_refresh (&v, q, redraw, typing);
+		char utf8[5];
+		int key = chat_key (cons, utf8);
+		redraw = false;
+		typing = key != -1;
+		if (typing && !chat_input (cps, &v, key, utf8, &redraw)) {
+			break;
+		}
+		if (!typing && !isatty (STDIN_FILENO)) {
+			break;
+		}
+	}
+	r_cons_enable_mouse (cons, mouse);
+	r_cons_set_raw (cons, false);
+	r_cons_set_cup (false);
+	r_cons_break_pop (cons);
+	free (v.tabs);
+	r_list_free (v.lines);
+	return true;
+}

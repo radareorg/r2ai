@@ -7,10 +7,11 @@
 
 static void show_help() {
 	printf (
-		"Usage: r2ai [-vahdorEwKS] [-p provider] [-m model] [-q query]\n"
+		"Usage: r2ai [-vVahdorEwKS] [-p provider] [-m model] [-q query]\n"
 		"            [-b url] [-c command] [-f file] [-s addr]\n"
 		"            [-i script] [-e var=value] [prompt]\n"
 		"  -v           Show version information\n"
+		"  -V           Open tabbed visual chat (Esc returns to the REPL)\n"
 		"  -h           Show this help message\n"
 		"  -a <query>   Ask with tools in auto mode\n"
 		"  -d           Decompile current function\n"
@@ -42,7 +43,6 @@ static void show_version() {
 
 static void r2ai_repl(RCorePluginSession *cps) {
 	RCore *core = cps->core;
-	r2ai_wizard_run (cps, true);
 	r_line_set_prompt (core->cons->line, "[r2ai]> ");
 	while (true) {
 		const char *input = r_line_readline (core->cons);
@@ -94,6 +94,7 @@ int main(int argc, const char **argv) {
 	const char *scriptfile = NULL;
 	bool list_queries_json = false;
 	bool search = false;
+	bool visual = false;
 	bool auto_mode = false;
 	bool decompile = false;
 	bool decompile_recursive = false;
@@ -107,7 +108,7 @@ int main(int argc, const char **argv) {
 	r2ai_init (&cps);
 
 	RGetopt opt;
-	r_getopt_init (&opt, argc, argv, "vahdorp:m:q:Eb:Kc:f:s:i:e:wS");
+	r_getopt_init (&opt, argc, argv, "vVahdorp:m:q:Eb:Kc:f:s:i:e:wS");
 	while ((c = r_getopt_next (&opt)) != -1) {
 		switch (c) {
 		case 'a':
@@ -206,6 +207,9 @@ int main(int argc, const char **argv) {
 		case 'v':
 			show_version ();
 			goto beach;
+		case 'V':
+			visual = true;
+			break;
 		case 'h':
 			show_help ();
 			goto beach;
@@ -214,6 +218,9 @@ int main(int argc, const char **argv) {
 		}
 	}
 
+	if (visual && (search || decompile || auto_mode || list_queries_json || !r_list_empty (queries) || opt.ind < argc)) {
+		goto usage;
+	}
 	if (search) {
 		if (decompile || auto_mode || list_queries_json || !r_list_empty (queries)) {
 			goto usage;
@@ -247,7 +254,7 @@ int main(int argc, const char **argv) {
 			r_core_call (core, seekcmd);
 			free (seekcmd);
 		}
-	} else if (!acp_requested) {
+	} else if (!acp_requested && !visual) {
 		r_core_cmd0 (core, CLIPPY " Interesting, no files to analyse. Use -f or :o");
 		r_cons_flush (core->cons);
 	}
@@ -283,6 +290,14 @@ int main(int argc, const char **argv) {
 			}
 		}
 	} else if (!decompile && opt.ind >= argc) {
+		if (visual) {
+			if (!r2ai_visual (&cps)) {
+				status = 1;
+				goto beach;
+			}
+		} else {
+			r2ai_wizard_run (&cps, true);
+		}
 		r2ai_repl (&cps);
 	} else {
 		// One-shot commands must finish before the core is destroyed.
