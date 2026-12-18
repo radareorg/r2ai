@@ -321,16 +321,20 @@ R_IPI bool cmd_r2ai_d(RCorePluginSession *cps, const char *input, const bool rec
 	return ok;
 }
 
+R_IPI char *r2ai_render_markdown(RCore *core, const char *text) {
+#if R2_VERSION_NUMBER >= 60106
+	if (r_config_get_b (core->config, "r2ai.markdown")) {
+		return r_core_md2txt (core, text, false);
+	}
+#endif
+	return NULL;
+}
+
 R_IPI void r2ai_print_response(RCore *core, const char *text) {
 	if (!text) {
 		return;
 	}
-	char *md = NULL;
-#if R2_VERSION_NUMBER >= 60106
-	if (r_config_get_b (core->config, "r2ai.markdown")) {
-		md = r_core_md2txt (core, text, false);
-	}
-#endif
+	char *md = r2ai_render_markdown (core, text);
 	const char *out = md? md: text;
 	r_cons_print (core->cons, out);
 	if (!r_str_endswith (out, "\n")) {

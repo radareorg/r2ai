@@ -109,6 +109,7 @@ typedef struct r2ai_task_queue_t {
 } R2AITaskQueue;
 
 R_IPI bool r2ai_visual(RCorePluginSession *cps);
+R_IPI char *r2ai_render_markdown(RCore *core, const char *text);
 R_IPI void r2ai_async_init(R2AI_State *state);
 R_IPI void r2ai_async_fini(R2AI_State *state);
 R_IPI char *r2ai_apply_offsets(const char *source, const char *answer);

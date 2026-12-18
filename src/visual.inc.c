@@ -2,8 +2,17 @@
 
 #include <unistd.h>
 
+/* Windows RLine reads the console directly, bypassing r_cons_readpush. */
+#if R2_VERSION_NUMBER >= 60200 && !R2__WINDOWS__
+#define CHAT_RLINE 1
+#else
+#define CHAT_RLINE 0
+#endif
+
 typedef struct {
+	RCore *core;
 	RCons *cons;
+	RCons *editor;
 	RConsPrintablePalette *pal;
 	const char *reset;
 	int width, height;
@@ -24,7 +33,7 @@ static int chat_width(const char *s) {
 #endif
 }
 
-/* Only the palette may emit terminal controls. */
+/* Strip terminal controls before applying the palette or rendering Markdown. */
 static char *chat_text(const char *text) {
 	char *s = strdup (r_str_get (text));
 	r_str_ansi_strip (s);
@@ -37,11 +46,35 @@ static char *chat_text(const char *text) {
 	return s;
 }
 
-static void chat_message(ChatView *v, const char *text, bool user, const char *color) {
+typedef enum {
+	CHAT_USER,
+	CHAT_ASSISTANT,
+	CHAT_STATUS,
+	CHAT_ERROR,
+} ChatRole;
+
+static void chat_message(ChatView *v, const char *text, ChatRole role) {
 	if (R_STR_ISEMPTY (text)) {
 		return;
 	}
+	bool user = role == CHAT_USER;
 	char *plain = chat_text (text);
+	char *md = role == CHAT_ASSISTANT? r2ai_render_markdown (v->core, plain): NULL;
+	if (!r_list_empty (v->lines)) {
+		r_list_append (v->lines, strdup (""));
+	}
+	if (R_STR_ISNOTEMPTY (md)) {
+		/* r2 already laid out these rows for the terminal. Keep indentation,
+		 * code backgrounds and inline styling intact when scrolling. */
+		r_str_trim_tail (md);
+		RList *rows = r_str_split_duplist (md, "\n", false);
+		r_list_join (v->lines, rows);
+		r_list_free (rows);
+		free (plain);
+		free (md);
+		return;
+	}
+	free (md);
 	char *wrapped = r_str_wrap (plain, user? v->width * 3 / 4: v->width - 2);
 	free (plain);
 	if (R_STR_ISEMPTY (wrapped)) {
@@ -58,8 +91,9 @@ static void chat_message(ChatView *v, const char *text, bool user, const char *c
 			width = R_MAX (width, len);
 		}
 	}
-	if (!r_list_empty (v->lines)) {
-		r_list_append (v->lines, strdup (""));
+	const char *color = "";
+	if (v->pal && (role == CHAT_STATUS || role == CHAT_ERROR)) {
+		color = role == CHAT_ERROR? v->pal->invalid: v->pal->help;
 	}
 	r_list_foreach (lines, it, line) {
 		if (user) {
@@ -87,19 +121,19 @@ static void chat_history(ChatView *v, R2AITask *t) {
 	R2AI_Message *m;
 	r_list_foreach (t->messages, it, m) {
 		if (!strcmp (m->role, "user")) {
-			chat_message (v, m == t->prompt? t->title: m->content, true, "");
+			chat_message (v, m == t->prompt? t->title: m->content, CHAT_USER);
 		} else if (!strcmp (m->role, "assistant")) {
-			chat_message (v, m->content, false, "");
+			chat_message (v, m->content, CHAT_ASSISTANT);
 		}
 	}
 	if (t->state == R2AI_TASK_ERROR) {
-		chat_message (v, t->error, false, v->pal? v->pal->invalid: "");
+		chat_message (v, t->error, CHAT_ERROR);
 	} else if (t->state == R2AI_TASK_WAIT_APPROVE || t->state == R2AI_TASK_WAIT_FRONTEND) {
 		char *tool = r_str_newf ("%s %s", t->pending_tool_name, r_str_get (t->pending_tool_args));
-		chat_message (v, tool, false, v->pal? v->pal->help: "");
+		chat_message (v, tool, CHAT_STATUS);
 		free (tool);
 	} else if (!is_done (t->state)) {
-		chat_message (v, "Thinking...", false, v->pal? v->pal->help: "");
+		chat_message (v, "Thinking...", CHAT_STATUS);
 	}
 }
 
@@ -351,10 +385,55 @@ static int chat_key(RCons *cons, char utf8[5]) {
 	return (ut8)ch;
 }
 
-static bool chat_edit(RLineBuffer *b, int key, const char *utf8) {
+static bool chat_edit(ChatView *v, RLineBuffer *b, int key, const char *utf8) {
 	char *p = b->data + b->index;
-	int prev = r_str_utf8_charsize_prev (p, b->index);
 	int next = r_str_utf8_charsize (p);
+	if (key == CHAT_DELETE) {
+		memmove (p, p + next, b->length - b->index - next + 1);
+		b->length -= next;
+		return true;
+	}
+#if CHAT_RLINE
+	/* RLine's HUD mode edits one key and returns. A child console keeps the
+	 * prompt, clipboard and input queue separate from the radare2 shell. */
+	switch (key) {
+	case CHAT_LEFT: utf8 = "\x02"; break;
+	case CHAT_RIGHT: utf8 = "\x06"; break;
+	case CHAT_HOME: utf8 = "\x01"; break;
+	case 1: // ^A
+	case 2: // ^B
+	case 5: // ^E
+	case 6: // ^F
+	case 8: // ^H
+	case 11: // ^K
+	case 21: // ^U
+	case 23: // ^W
+	case 24: // ^X
+	case 25: // ^Y
+		break;
+	default:
+		if (key < ' ' || key >= 256) {
+			return true;
+		}
+	}
+	RCons *editor = v->editor;
+	RLine *line = editor->line;
+	RLineHud hud = { .activate = true };
+	line->state.buffer = *b;
+	line->hud = &hud;
+	bool ok = r_cons_readpush (editor, utf8, strlen (utf8)) && r_line_readline (editor);
+	line->hud = NULL;
+	if (ok) {
+		int old_length = b->length;
+		*b = line->state.buffer;
+		b->data[b->length] = 0;
+		return (ut8)*utf8 < ' ' || *utf8 == 127 || b->length > old_length;
+	}
+	return false;
+#else
+	/* Older versions lack child consoles. Keep the timed RCons input loop. */
+	(void)v;
+	int prev = r_str_utf8_charsize_prev (p, b->index);
 	switch (key) {
 	case CHAT_LEFT:
 	case 2: // ^B
@@ -375,15 +454,20 @@ static bool chat_edit(RLineBuffer *b, int key, const char *utf8) {
 	case 21: // ^U
 		*b = (RLineBuffer){ 0 };
 		break;
+	case 23: // ^W
+		prev = 0;
+		while (prev < b->index && p[-prev - 1] == ' ') {
+			prev++;
+		}
+		while (prev < b->index && p[-prev - 1] != ' ') {
+			prev++;
+		}
+		/* fall through */
 	case 8:
 	case 127:
 		memmove (p - prev, p, b->length - b->index + 1);
 		b->index -= prev;
 		b->length -= prev;
-		break;
-	case CHAT_DELETE:
-		memmove (p, p + next, b->length - b->index - next + 1);
-		b->length -= next;
 		break;
 	default:
 		if (key >= ' ' && key < 256) {
@@ -398,6 +482,7 @@ static bool chat_edit(RLineBuffer *b, int key, const char *utf8) {
 		}
 	}
 	return true;
+#endif
 }
 
 static void chat_switch(R2AITaskQueue *q, bool back) {
@@ -504,7 +589,7 @@ static bool chat_input(RCorePluginSession *cps, ChatView *v, int key, const char
 		}
 		break;
 	default:
-		if (chat_edit (b, key, utf8)) {
+		if (chat_edit (v, b, key, utf8)) {
 			*redraw = notice;
 		} else {
 			v->notice = "Message too long. Edit before sending.";
@@ -528,10 +613,19 @@ R_IPI bool r2ai_visual(RCorePluginSession *cps) {
 	}
 	queue_unlock (q);
 	ChatView v = {
+		.core = cps->core,
 		.cons = cons,
 		.id = -1,
 		.lines = r_list_newf (free),
 	};
+#if CHAT_RLINE
+	v.editor = r_cons_new_child (cons);
+	if (!v.editor) {
+		r_list_free (v.lines);
+		return false;
+	}
+	v.editor->line->echo = false;
+#endif
 	bool mouse = cons->mouse;
 	r_cons_flush (cons);
 	r_cons_break_push (cons, NULL, NULL);
@@ -559,6 +653,9 @@ R_IPI bool r2ai_visual(RCorePluginSession *cps) {
 	r_cons_set_raw (cons, false);
 	r_cons_set_cup (false);
 	r_cons_break_pop (cons);
+#if CHAT_RLINE
+	r_cons_free (v.editor);
+#endif
 	free (v.tabs);
 	r_list_free (v.lines);
 	return true;

@@ -62,11 +62,14 @@ Usage: r2ai   [-args] [...]
 Run `r2ai-V` or `r2ai -V` inside radare2. Type at the bottom and press
 Enter to send. Replies appear on the left and your messages on the right.
 The background of your messages follows the theme's `linehl` color.
+Replies use radare2's Markdown renderer. Run `r2ai -e markdown=false`
+before opening visual chat to see the original text.
 
 | Key | Action |
 | --- | --- |
 | Ctrl+N | Go to the new chat tab |
 | Tab or Shift+Tab | Switch tabs, keeping each draft and scroll position |
+| Ctrl+W | Delete the word before the cursor |
 | Up, Down, Page Up, Page Down | Scroll through the conversation |
 | End | Jump to the latest message |
 | Esc or Ctrl+D | Return to the prompt and keep requests running |

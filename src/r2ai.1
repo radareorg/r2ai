@@ -13,6 +13,7 @@ Print the r2ai version.
 .TP
 .B \-V
 Open visual chat. Type a message and press Enter to send it in the background.
+Ctrl+W deletes the word before the cursor.
 Use Ctrl+N for a new conversation, Tab or Shift+Tab to switch tabs, and
 Up, Down, Page Up or Page Down to scroll. End jumps to the latest reply.
 Use /yes or /no to answer a tool approval request and /close to remove
@@ -171,7 +172,7 @@ User prompt for \fBr2ai -d\fR.
 Display chat replies using r2clippy instead of plain text.
 .TP
 .B r2ai.markdown
-Render LLM responses with the radare2 markdown colorizer (default: true).
+Render replies with radare2's Markdown renderer, including in visual chat (default true).
 .TP
 .B r2ai.data
 Send matching documentation with questions to the provider or ACP agent

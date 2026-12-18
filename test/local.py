@@ -88,10 +88,10 @@ def test_visual(plugin, server, url, workdir, env):
         if question == "first":
             pending.set()
             release.wait(10)
-            return answer("background reply")
+            return answer("**background reply**")
         if question == "second":
             return answer("\n".join(f"line {i}" for i in range(20)))
-        return answer("follow-up reply")
+        return answer("**follow-up** `reply`\n\n```c\n    int value;\n```\n\nend marker")
 
     server.reply = reply
     master, slave = os.openpty()
@@ -130,19 +130,24 @@ def test_visual(plugin, server, url, workdir, env):
             expect(b"]>")
             release.set()
             os.write(master, b"r2ai -sa\rr2ai -sj\r")
-            expect(b'"response":"background reply"')
+            expect(b'"response":"**background reply**"')
             os.write(master, b"r2ai -V\r")
-            expect(b"background reply")
-            expect(b"> draft")
-            os.write(master, " \u00e9\x7fagain\r".encode())
-            expect(b"follow-up reply")
+            view = expect(b"> draft")
+            assert b"background reply" in view and b"**background reply**" not in view
+            # Ctrl+W removes a word and trailing spaces, leaving the suffix in place.
+            os.write(master, " café   again".encode() + b"\x1b[D" * 5 + b"\x17\r")
+            view = expect(b"end marker")
+            assert b"follow-up reply" in view and b"    int value;" in view
+            assert b"**follow-up**" not in view and b"```" not in view
             assert [m["content"] for m in server.requests[-1]["messages"] if m["role"] != "system"] == [
-                "first", "background reply", "draft again"]
+                "first", "**background reply**", "draft again"]
+            os.write(master, b"\x04r2ai -e markdown=false\rr2ai -V\r")
+            expect(b"**follow-up** `reply`")
             os.write(master, b"/close\r")
             expect(b"[2 second]")
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 16, 50, 0, 0))
             expect(b"\x1b[16;3H")
-            os.write(master, b"\x0etool\r")
+            os.write(master, b"\x0eextra \x17toolx\x7f\r")
             assert b"?e confirmed" in expect(b"/yes approve")
             os.write(master, b"/yes\r")
             assert b"?e confirmed" not in expect(b"tool replied confirmed")
