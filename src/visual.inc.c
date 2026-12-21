@@ -9,7 +9,8 @@
 #define CHAT_RLINE 0
 #endif
 
-typedef struct {
+typedef struct chat_view_t {
+	bool panel, capture;
 	RCore *core;
 	RCons *cons;
 	RCons *editor;
@@ -59,7 +60,7 @@ static void chat_message(ChatView *v, const char *text, ChatRole role) {
 	}
 	bool user = role == CHAT_USER;
 	char *plain = chat_text (text);
-	char *md = role == CHAT_ASSISTANT? r2ai_render_markdown (v->core, plain): NULL;
+	char *md = role == CHAT_ASSISTANT && !v->panel? r2ai_render_markdown (v->core, plain): NULL;
 	if (!r_list_empty (v->lines)) {
 		r_list_append (v->lines, strdup (""));
 	}
@@ -181,6 +182,9 @@ static char *chat_tabs(ChatView *v, R2AITaskQueue *q, int active) {
 }
 
 static const char *chat_hint(ChatView *v, R2AIChat *chat) {
+	if (v->panel && !v->capture) {
+		return "i chat   Tab next panel";
+	}
 	if (v->notice) {
 		return v->notice;
 	}
@@ -203,11 +207,23 @@ static void chat_prompt(ChatView *v, RLineBuffer *b) {
 	int pos = chat_width (b->data);
 	b->data[b->index] = save;
 	int left = R_MAX (0, pos - v->width + 3);
+	if (v->panel && v->capture) {
+		char *before = r_str_ansi_crop (b->data, left, 0, pos, 1);
+		char *after = r_str_ansi_crop (b->data + b->index, 0, 0, v->width - 3 - (pos - left), 1);
+		r_cons_printf (cons, "\n> %s|%s", before, after);
+		free (before);
+		free (after);
+		return;
+	}
 	char *slice = r_str_ansi_crop (b->data, left, 0, left + v->width - 2, 1);
-	r_cons_gotoxy (cons, 1, v->height);
-	r_cons_printf (cons, R_CONS_CLEAR_LINE "%s> %s%s%s", v->pal? v->pal->prompt: "",
-		v->pal? v->pal->input: "", slice, v->reset);
-	r_cons_gotoxy (cons, 3 + pos - left, v->height);
+	if (v->panel) {
+		r_cons_printf (cons, "\n> %s", slice);
+	} else {
+		r_cons_gotoxy (cons, 1, v->height);
+		r_cons_printf (cons, R_CONS_CLEAR_LINE "%s> %s%s%s", v->pal? v->pal->prompt: "",
+			v->pal? v->pal->input: "", slice, v->reset);
+		r_cons_gotoxy (cons, 3 + pos - left, v->height);
+	}
 	free (slice);
 }
 
@@ -217,7 +233,9 @@ static void chat_draw(ChatView *v, R2AIChat *chat) {
 	int end = r_list_length (v->lines);
 	chat->scroll = R_MIN (chat->scroll, R_MAX (0, end - rows));
 	int first = R_MAX (0, end - rows - chat->scroll);
-	r_cons_clear00 (cons);
+	if (!v->panel) {
+		r_cons_clear00 (cons);
+	}
 	r_cons_println (cons, v->tabs);
 	RListIter *it = r_list_get_nth (v->lines, first);
 	int i;
@@ -225,25 +243,34 @@ static void chat_draw(ChatView *v, R2AIChat *chat) {
 		r_cons_println (cons, it->data);
 	}
 	char *hint = r_str_ansi_crop (chat_hint (v, chat), 0, 0, v->width - 1, 1);
-	r_cons_gotoxy (cons, 1, v->height - 1);
+	if (v->panel) {
+		for (; i < rows; i++) {
+			r_cons_newline (cons);
+		}
+	} else {
+		r_cons_gotoxy (cons, 1, v->height - 1);
+	}
 	r_cons_printf (cons, " %s%s%s", v->pal? v->pal->help: "", hint, v->reset);
 	free (hint);
 }
 
 /* Refresh idle chats on changes only. Never hold a queue lock while waiting
  * for input, running a tool or writing to the terminal. */
-static void chat_refresh(ChatView *v, R2AITaskQueue *q, bool redraw, bool typing) {
-	int height;
-	int width = r_cons_get_size (v->cons, &height) - 1;
+static bool chat_refresh(ChatView *v, R2AITaskQueue *q, int width, int height, bool redraw, bool typing) {
+	bool poll = v->panel && !redraw;
 	if (width < 16 || height < 4) {
-		if (v->width != width || v->height != height) {
+		if (v->panel) {
+			if (!poll) {
+				r_cons_print (v->cons, "Resize");
+			}
+		} else if (v->width != width || v->height != height) {
 			r_cons_clear00 (v->cons);
 			r_cons_print (v->cons, "Resize");
 			r_cons_flush (v->cons);
 		}
 		v->width = width;
 		v->height = height;
-		return;
+		return false;
 	}
 	bool resize = width != v->width || height != v->height;
 	v->width = width;
@@ -295,6 +322,10 @@ static void chat_refresh(ChatView *v, R2AITaskQueue *q, bool redraw, bool typing
 	if (t) {
 		task_unlock (t);
 	}
+	if (poll) {
+		queue_unlock (q);
+		return changed;
+	}
 	if (changed || redraw) {
 		chat_draw (v, chat);
 	}
@@ -302,9 +333,10 @@ static void chat_refresh(ChatView *v, R2AITaskQueue *q, bool redraw, bool typing
 		chat_prompt (v, &chat->input);
 	}
 	queue_unlock (q);
-	if (changed || redraw || typing) {
+	if (!v->panel && (changed || redraw || typing)) {
 		r_cons_flush (v->cons);
 	}
+	return changed;
 }
 
 enum {
@@ -314,8 +346,7 @@ enum {
 };
 
 /* Read complete keys without blocking the refresh loop on a lone Escape. */
-static int chat_key(RCons *cons, char utf8[5]) {
-	int ch = r_cons_readchar_timeout (cons, 150);
+static int chat_key(RCons *cons, char utf8[5], int ch) {
 	if (ch == -1) {
 		return -1;
 	}
@@ -599,12 +630,8 @@ static bool chat_input(RCorePluginSession *cps, ChatView *v, int key, const char
 	return true;
 }
 
-R_IPI bool r2ai_visual(RCorePluginSession *cps) {
+static bool chat_init(ChatView *v, RCorePluginSession *cps) {
 	RCons *cons = cps->core->cons;
-	if (!r_cons_is_interactive (cons) || !isatty (STDIN_FILENO) || !isatty (STDOUT_FILENO)) {
-		R_LOG_ERROR ("Visual chat requires an interactive terminal");
-		return false;
-	}
 	R2AITaskQueue *q = queue (cps);
 	queue_lock (q);
 	if (q->visual_id < 0) {
@@ -612,20 +639,113 @@ R_IPI bool r2ai_visual(RCorePluginSession *cps) {
 		q->visual_id = last? last->id: 0;
 	}
 	queue_unlock (q);
-	ChatView v = {
+	*v = (ChatView){
 		.core = cps->core,
 		.cons = cons,
 		.id = -1,
 		.lines = r_list_newf (free),
 	};
 #if CHAT_RLINE
-	v.editor = r_cons_new_child (cons);
-	if (!v.editor) {
-		r_list_free (v.lines);
+	v->editor = r_cons_new_child (cons);
+	if (!v->editor) {
+		r_list_free (v->lines);
 		return false;
 	}
-	v.editor->line->echo = false;
+	v->editor->line->echo = false;
 #endif
+	return true;
+}
+
+static void chat_fini(ChatView *v) {
+#if CHAT_RLINE
+	r_cons_free (v->editor);
+#endif
+	free (v->tabs);
+	r_list_free (v->lines);
+}
+
+static void chat_panel_free(ChatView *v) {
+	if (v) {
+		chat_fini (v);
+		free (v);
+	}
+}
+
+static bool chat_busy(R2AITaskQueue *q) {
+	bool busy = false;
+	queue_lock (q);
+	RListIter *it;
+	R2AITask *t;
+	r_list_foreach (q->tasks, it, t) {
+		task_lock (t);
+		busy = !is_done (t->state);
+		task_unlock (t);
+		if (busy) {
+			break;
+		}
+	}
+	queue_unlock (q);
+	return busy;
+}
+
+R_IPI void r2ai_panel(RCorePluginSession *cps, const char *args) {
+	R2AITaskQueue *q = queue (cps);
+	RCons *cons = cps->core->cons;
+	bool poll = !strcmp (args, "p");
+	int width, height, ch;
+	if (r_str_startswith (args, "k ") && sscanf (args + 2, "%d", &ch) == 1) {
+		ChatView *v = q->panel;
+		if (v && ch >= -1 && ch <= 255 && (ch != -1 || (v->width >= 16 && v->height >= 4))) {
+			bool redraw = false;
+			char utf8[5] = { 0 };
+			v->capture = ch == -1 || chat_input (cps, v, chat_key (cons, utf8, ch), utf8, &redraw);
+			r_cons_print (cons, v->capture? "1": "0");
+		}
+		return;
+	}
+	if (poll) {
+		if (!q->panel) {
+			return;
+		}
+		width = q->panel->width;
+		height = q->panel->height;
+	} else if (sscanf (args, "%d %d", &width, &height) != 2 || width < 1 || height < 1 || width > 16384 || height > 16384) {
+		r_cons_println (cons, "r2ai -Vp W H   draw chat in W columns and H rows\n"
+			"r2ai -Vpp      print 1 on change, wait while busy, empty when idle\n"
+			"r2ai -Vpk N    capture (-1) or process byte N, print 1 while capturing");
+		return;
+	}
+	if (!q->panel) {
+		ChatView *v = R_NEW0 (ChatView);
+		if (!chat_init (v, cps)) {
+			free (v);
+			return;
+		}
+		v->panel = true;
+		q->panel = v;
+	}
+	service_tools (cps, false);
+	ChatView *v = q->panel;
+	v->reset = "";
+	// Check before taking the snapshot so a finishing worker cannot lose its last redraw.
+	bool busy = poll && chat_busy (q);
+	bool changed = chat_refresh (v, q, width, height, !poll, false);
+	if (poll && (changed || busy)) {
+		r_cons_print (cons, changed? "1": "wait");
+	}
+}
+
+R_IPI bool r2ai_visual(RCorePluginSession *cps) {
+	RCons *cons = cps->core->cons;
+	if (!r_cons_is_interactive (cons) || !isatty (STDIN_FILENO) || !isatty (STDOUT_FILENO)) {
+		R_LOG_ERROR ("Visual chat requires an interactive terminal");
+		return false;
+	}
+	ChatView v;
+	if (!chat_init (&v, cps)) {
+		return false;
+	}
+	R2AITaskQueue *q = queue (cps);
 	bool mouse = cons->mouse;
 	r_cons_flush (cons);
 	r_cons_break_push (cons, NULL, NULL);
@@ -637,9 +757,11 @@ R_IPI bool r2ai_visual(RCorePluginSession *cps) {
 		service_tools (cps, false);
 		v.pal = cons->context->color_mode? &cons->context->pal: NULL;
 		v.reset = v.pal? Color_RESET: "";
-		chat_refresh (&v, q, redraw, typing);
+		int height;
+		int width = r_cons_get_size (cons, &height) - 1;
+		chat_refresh (&v, q, width, height, redraw, typing);
 		char utf8[5];
-		int key = chat_key (cons, utf8);
+		int key = chat_key (cons, utf8, r_cons_readchar_timeout (cons, 150));
 		redraw = false;
 		typing = key != -1;
 		if (typing && !chat_input (cps, &v, key, utf8, &redraw)) {
@@ -653,10 +775,6 @@ R_IPI bool r2ai_visual(RCorePluginSession *cps) {
 	r_cons_set_raw (cons, false);
 	r_cons_set_cup (false);
 	r_cons_break_pop (cons);
-#if CHAT_RLINE
-	r_cons_free (v.editor);
-#endif
-	free (v.tabs);
-	r_list_free (v.lines);
+	chat_fini (&v);
 	return true;
 }

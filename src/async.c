@@ -458,6 +458,8 @@ R_IPI void r2ai_async_init(R2AI_State *state) {
 	state->async = q;
 }
 
+static void chat_panel_free(struct chat_view_t *v);
+
 R_IPI void r2ai_async_fini(R2AI_State *state) {
 	if (!state || !state->async) {
 		return;
@@ -491,6 +493,7 @@ R_IPI void r2ai_async_fini(R2AI_State *state) {
 	if (killed > 0) {
 		R_LOG_INFO ("killed %d pending async task%s", killed, killed == 1? "": "s");
 	}
+	chat_panel_free (q->panel);
 	r_list_free (q->tasks);
 	r_th_lock_free (q->lock);
 	free (q);

@@ -43,6 +43,14 @@ keeps its task ID. Status listings retain tabs you have opened, even with
 `r2ai.async.purge=true`. Use `/close` in a finished tab or `r2ai -sp` at the
 prompt to remove finished conversations. Tabs last for the current process.
 
+In radare2 panels (`v`), choose **View → Other → AI Chat** or press
+`e` and enter `r2ai -Vp`. Press `i` to type, Enter to send, Ctrl+N for
+a new conversation and Tab to cycle conversations. Esc returns the keyboard
+to panels, where Tab changes panel focus. Replies update in the background
+while the chat stays visible. All chat panels and `r2ai -V` share the same
+selected conversation, drafts and queue. Panel text wraps to the pane width
+and displays Markdown as plain text.
+
 To queue work from the radare2 prompt, enable async mode first.
 
 ```text

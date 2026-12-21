@@ -10,6 +10,7 @@
 static RCoreHelpMessage help_msg_r2ai = {
 	"Usage:", "r2ai", " [-args] [...]",
 	"r2ai", " -v", "Show the plugin version",
+	"r2ai", " -Vp?", "Panel chat snapshot, polling and key input",
 	"r2ai", " -V", "Open tabbed visual chat (Esc returns to radare2)",
 	"r2ai", " -w", "Launch the interactive setup wizard",
 	"r2ai", " -d", "Decompile current function",
@@ -564,6 +565,8 @@ R_API void cmd_r2ai(RCorePluginSession *cps, const char *input) {
 		r_cons_println (core->cons, "r2ai " R2AI_VERSION);
 	} else if (!strcmp (input, "-V")) {
 		r2ai_visual (cps);
+	} else if (r_str_startswith (input, "-Vp")) {
+		r2ai_panel (cps, input + 3);
 	} else if (r_str_startswith (input, "-w")) {
 		r2ai_wizard_run (cps, false);
 	} else if (r_str_startswith (input, "-K")) {
