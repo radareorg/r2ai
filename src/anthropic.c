@@ -18,13 +18,23 @@ R_IPI char *r2ai_anthropic_request(const R2AIArgs *args, bool vertex) {
 		pj_ks (pj, "model", args->model);
 	}
 	pj_kn (pj, "max_tokens", args->max_tokens? args->max_tokens: 4096);
-	if (args->thinking_tokens >= 1024) {
+	int budget = args->thinking_tokens;
+	if (args->effort && budget) {
+		// Reserve room for the reply even with the default 4096 token limit.
+		const int limit = args->max_tokens? args->max_tokens: 4096;
+		const int cap = !strcmp (args->effort, "high")? limit - limit / 4: limit / 2;
+		budget = R_MIN (budget, cap);
+		if (budget < 1024) {
+			R_LOG_WARN ("Increase r2ai.max_tokens to allow at least 1024 thinking tokens");
+		}
+	}
+	if (budget >= 1024) {
 		if (args->deterministic || args->temperature >= 0) {
 			R_LOG_WARN ("Anthropic thinking mode overrides sampling settings");
 		}
 		pj_ko (pj, "thinking");
 		pj_ks (pj, "type", "enabled");
-		pj_kn (pj, "budget_tokens", args->thinking_tokens);
+		pj_kn (pj, "budget_tokens", budget);
 		pj_end (pj);
 	} else if (args->deterministic) {
 		// top_p is not sent because newer models reject it along with temperature

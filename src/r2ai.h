@@ -146,6 +146,7 @@ typedef struct {
 	const char *api_key;
 	int max_tokens;
 	int thinking_tokens;
+	const char *effort; // NULL uses the existing token configuration
 	float temperature;
 	bool deterministic; // greedy sampling to remove randomness from responses
 	bool dorag;

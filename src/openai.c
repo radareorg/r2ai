@@ -141,7 +141,11 @@ static char *chat_request_json(RCorePluginSession *cps, const R2AIArgs *args, co
 	pj_ks (pj, "model", model);
 	pj_kb (pj, "stream", false);
 	if (use_ollama) {
-		pj_kb (pj, "think", args->thinking_tokens > 0);
+		if (args->effort && strstr (model, "gpt-oss")) {
+			pj_ks (pj, "think", args->thinking_tokens? args->effort: "low");
+		} else {
+			pj_kb (pj, "think", args->thinking_tokens > 0);
+		}
 		pj_ko (pj, "options");
 		if (args->max_tokens) {
 			pj_kn (pj, "num_predict", args->max_tokens);
@@ -162,6 +166,27 @@ static char *chat_request_json(RCorePluginSession *cps, const R2AIArgs *args, co
 		pj_kn (pj, legacy? "max_tokens": "max_completion_tokens", args->max_tokens? args->max_tokens: 5128);
 		if (args->deterministic || args->temperature >= 0) {
 			pj_kd (pj, "temperature", args->deterministic? 0: args->temperature);
+		}
+	}
+	if (args->effort) {
+		const bool enabled = args->thinking_tokens > 0;
+		const char *level = enabled? args->effort: "none";
+		if (!strcmp (provider, "openrouter")) {
+			pj_ko (pj, "reasoning");
+			pj_ks (pj, "effort", level);
+			pj_end (pj);
+		} else if (!strcmp (provider, "deepseek")) {
+			pj_ko (pj, "thinking");
+			pj_ks (pj, "type", enabled? "enabled": "disabled");
+			pj_end (pj);
+			if (enabled) {
+				pj_ks (pj, "reasoning_effort", !strcmp (level, "medium")? "high": level);
+			}
+		} else {
+			if (is_ollama_provider && !enabled && strstr (model, "gpt-oss")) {
+				level = "low";
+			}
+			pj_ks (pj, "reasoning_effort", level);
 		}
 	}
 	if (use_generate) {

@@ -198,6 +198,16 @@ static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) 
 	}
 	args.deterministic = r_config_get_b (core->config, "r2ai.deterministic");
 
+	const char *effort = r_config_get (core->config, "r2ai.effort");
+	args.effort = strcmp (effort, "automatic")? effort: NULL;
+	if (args.effort) {
+		args.thinking_tokens = !strcmp (effort, "high")? 8192
+			: !strcmp (effort, "medium")? 4096
+			: !strcmp (effort, "low")? 1024: 0;
+	} else {
+		args.thinking_tokens = r_config_get_i (core->config, "r2ai.thinking_tokens");
+	}
+
 	const bool raw_tools = use_rawtools (core, prov, &args);
 
 	if (is_vertex (prov)) {
@@ -230,7 +240,6 @@ static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) 
 
 	owned_system_prompt = r2ai_claw_system_prompt (args.system_prompt);
 	args.system_prompt = owned_system_prompt;
-	args.thinking_tokens = r_config_get_i (core->config, "r2ai.thinking_tokens");
 
 	res = r2ai_send (cps, prov, args);
 finish:

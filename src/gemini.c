@@ -127,6 +127,11 @@ R_IPI char *r2ai_gemini_request(const R2AIArgs *args) {
 	pj_end (pj);
 	function_declarations (pj, args->tools);
 	pj_ko (pj, "generationConfig");
+	if (args->effort) {
+		pj_ko (pj, "thinkingConfig");
+		pj_kn (pj, "thinkingBudget", args->thinking_tokens);
+		pj_end (pj);
+	}
 	if (args->max_tokens > 0) {
 		pj_kn (pj, "maxOutputTokens", args->max_tokens);
 	}

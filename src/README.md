@@ -141,6 +141,8 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.apitype | Use chat completions (default) or the native Ollama `generate` operation. |
 | r2ai.cacheck | Warn when chat requests are not append-only and may miss provider prompt-cache hits. |
 | r2ai.max_tokens  | Maximum output tokens or maximum total tokens. Check the appropriate limits for your model     |
+| r2ai.effort | Set `low`, `medium`, `high`, or `disabled`. The default `automatic` preserves `r2ai.thinking_tokens`. Example CLI usage is `r2ai -e effort=high "Explain this code"`. |
+| r2ai.thinking_tokens | Explicit thinking budget for Anthropic or on/off switch for native Ollama when effort is automatic. |
 | r2ai.temperature | Sampling temperature for HTTP requests. Empty uses the provider default. Set only for models that accept temperature. |
 | r2ai.deterministic | Request greedy sampling with zero temperature. Anthropic thinking mode overrides sampling controls. ACP agents manage sampling separately. |
 | r2ai.cmds        | R2 command to issue and send output in context to model                                        |

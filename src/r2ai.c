@@ -782,6 +782,24 @@ static bool cb_r2ai_http_backend(void *user, void *data) {
 	// return false; // always return false to test
 }
 
+static bool cb_r2ai_effort(void *user, void *data) {
+	RCore *core = user;
+	RConfigNode *node = data;
+	const char *levels[] = { "automatic", "disabled", "low", "medium", "high", NULL };
+	int i;
+	for (i = 0; levels[i]; i++) {
+		if (*node->value == '?') {
+			r_cons_println (core->cons, levels[i]);
+		} else if (!strcmp (node->value, levels[i])) {
+			return true;
+		}
+	}
+	if (*node->value != '?') {
+		R_LOG_ERROR ("Invalid effort '%s'. See e r2ai.effort=?", node->value);
+	}
+	return false;
+}
+
 static bool cb_r2ai_apitype(void *user, void *data) {
 	RCore *core = (RCore *)user;
 	RConfigNode *node = (RConfigNode *)data;
@@ -835,6 +853,8 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.cacheck", "Warn when chat requests are not append-only and may miss provider prompt-cache hits");
 	r_config_set_i (core->config, "r2ai.max_tokens", 4096); // max output tokens, or max total tokens
 	r_config_desc (core->config, "r2ai.max_tokens", "Maximum tokens for LLM responses (output/total depending on provider)");
+	r_config_set_cb (core->config, "r2ai.effort", "automatic", &cb_r2ai_effort);
+	r_config_desc (core->config, "r2ai.effort", "Reasoning effort (automatic, disabled, low, medium, high). Overrides thinking_tokens unless automatic");
 	r_config_set_i (core->config, "r2ai.thinking_tokens", 0);
 	r_config_desc (core->config, "r2ai.thinking_tokens", "Number of tokens reserved for internal thinking/context messages");
 	r_config_set (core->config, "r2ai.temperature", "");
