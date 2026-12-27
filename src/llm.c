@@ -5,6 +5,7 @@
 #include "r2ai.h"
 #include "r2ai_priv.h"
 #include <string.h>
+#include <limits.h>
 
 static const R2AIProvider r2ai_providers[] = {
 	{ "openai", "https://api.openai.com/v1", R2AI_API_OPENAI_COMPATIBLE, true, true },
@@ -156,6 +157,74 @@ R_IPI const char *r2ai_system_prompt(RCore *core, const char *sysp) {
 	return R_STR_ISNOTEMPTY (sysp)? sysp: r_config_get (core->config, "r2ai.system");
 }
 
+// Keep the exact budget for token APIs and the nearest preset for named APIs.
+R_IPI bool r2ai_parse_effort(const char *value, R2AIArgs *args) {
+	static const struct {
+		const char *name;
+		int tokens;
+		const char *aliases[5];
+	} levels[] = {
+		{ "disabled", 0, { "off", "none", "nothink" } },
+		{ "minimal", 256, { "min" } },
+		{ "low", 1024, { "l" } },
+		{ "medium", 4096, { "med", "m" } },
+		{ "high", 8192, { "h" } },
+		{ "xhigh", 32768, { "extrahigh", "veryhigh", "xh" } },
+		{ "max", 65536, { "maximum", "ultra" } },
+	};
+	if (R_STR_ISEMPTY (value)) {
+		return false;
+	}
+	int i, j;
+	args->numeric_effort = *value >= '0' && *value <= '9';
+	if (args->numeric_effort) {
+		int tokens = 0;
+		while (*value) {
+			int digit = *value++ - '0';
+			if (digit < 0 || digit > 9 || tokens > (INT_MAX - digit) / 10) {
+				return false;
+			}
+			tokens = tokens * 10 + digit;
+		}
+		i = tokens? 1: 0;
+		while (i + 1 < R_ARRAY_SIZE (levels) && tokens > (levels[i].tokens + levels[i + 1].tokens) / 2) {
+			i++;
+		}
+		args->thinking_tokens = tokens;
+		args->effort = levels[i].name;
+		return true;
+	}
+	char key[16];
+	i = 0;
+	while (*value) {
+		if (*value != '-' && *value != '_') {
+			if (i >= sizeof (key) - 1) {
+				return false;
+			}
+			key[i++] = *value;
+		}
+		value++;
+	}
+	key[i] = 0;
+	r_str_case (key, false);
+	if (!strcmp (key, "automatic") || !strcmp (key, "auto") || !strcmp (key, "default") || !strcmp (key, "clear")) {
+		args->effort = NULL;
+		args->thinking_tokens = 0;
+		return true;
+	}
+	for (i = 0; i < R_ARRAY_SIZE (levels); i++) {
+		for (j = 0; levels[i].aliases[j] && strcmp (key, levels[i].aliases[j]); j++) {
+			// Look for an alias.
+		}
+		if (levels[i].aliases[j] || !strcmp (key, levels[i].name)) {
+			args->effort = levels[i].name;
+			args->thinking_tokens = levels[i].tokens;
+			return true;
+		}
+	}
+	return false;
+}
+
 static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) {
 	RCore *core = cps->core;
 	char *owned_system_prompt = NULL;
@@ -199,13 +268,19 @@ static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) 
 	args.deterministic = r_config_get_b (core->config, "r2ai.deterministic");
 
 	const char *effort = r_config_get (core->config, "r2ai.effort");
-	args.effort = strcmp (effort, "automatic")? effort: NULL;
-	if (args.effort) {
-		args.thinking_tokens = !strcmp (effort, "high")? 8192
-			: !strcmp (effort, "medium")? 4096
-			: !strcmp (effort, "low")? 1024: 0;
-	} else {
+	if (!r2ai_parse_effort (effort, &args)) {
+		*args.error = r_str_newf ("Invalid reasoning effort: %s", effort);
+		goto cleanup;
+	}
+	if (!args.effort) {
 		args.thinking_tokens = r_config_get_i (core->config, "r2ai.thinking_tokens");
+	}
+	if (args.numeric_effort && args.thinking_tokens && (prov->api_type == R2AI_API_ANTHROPIC || prov->api_type == R2AI_API_VERTEX_ANTHROPIC)) {
+		const int limit = args.max_tokens? args.max_tokens: 4096;
+		if (args.thinking_tokens < 1024 || args.thinking_tokens >= limit) {
+			*args.error = r_str_newf ("Anthropic effort must be 0 or at least 1024 and below max_tokens (%d)", limit);
+			goto cleanup;
+		}
 	}
 
 	const bool raw_tools = use_rawtools (core, prov, &args);

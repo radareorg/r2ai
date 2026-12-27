@@ -185,10 +185,10 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	if (fixture == ANTHROPIC_CHAT) {
 		const RJson *thinking = r_json_get (request, "thinking");
 		check_string (thinking, "type", "enabled");
-		assert (r_json_get_num (thinking, "budget_tokens") == 1024);
+		assert (r_json_get_num (thinking, "budget_tokens") == 3001);
 	} else if (fixture == GEMINI_CHAT) {
 		const RJson *config = r_json_get (request, "generationConfig");
-		assert (r_json_get_num (r_json_get (config, "thinkingConfig"), "thinkingBudget") == 1024);
+		assert (r_json_get_num (r_json_get (config, "thinkingConfig"), "thinkingBudget") == 3001);
 	}
 	const bool gemini = fixture == GEMINI_CHAT || fixture == GEMINI_RAW || fixture == FRONTEND_RAW;
 	const bool vertex = !strcmp (name, "vertex_gemini");
@@ -702,7 +702,7 @@ int main(int argc, char **argv) {
 	requests = 0;
 	expected_context = NULL;
 	r_config_set (cfg, "r2ai.auto.init_commands", "");
-	r_config_set (cfg, "r2ai.effort", "low");
+	r_config_set (cfg, "r2ai.effort", "3001");
 	fixture = ANTHROPIC_CHAT;
 	r_sys_setenv ("ANTHROPIC_API_KEY", "fixture");
 	r_config_set (cfg, "r2ai.api", "anthropic");

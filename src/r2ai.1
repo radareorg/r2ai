@@ -151,10 +151,14 @@ Warn when chat requests are not append-only and may miss provider prompt-cache h
 Maximum output tokens or total tokens.
 .TP
 .B r2ai.effort
-Request low, medium, high or disabled reasoning. The default automatic keeps
-the existing r2ai.thinking_tokens behavior. Support depends on the model.
-Anthropic and Gemini use token budgets. Anthropic reserves room for the reply
-within r2ai.max_tokens. ACP agents manage their own reasoning.
+Set a decimal thinking token budget or a preset (minimal, low, medium, high,
+xhigh, max). Use 0, off, none or disabled to request no thinking.
+Use default to restore the previous behavior. Named APIs receive the nearest
+positive preset for positive budgets. Support depends on the provider.
+Anthropic requires a positive budget to be at least 1024 and below r2ai.max_tokens.
+.TP
+.B r2ai.thinking_tokens
+Deprecated. Use r2ai.effort instead. This setting only applies at default effort.
 .TP
 .B r2ai.temperature
 Sampling temperature for HTTP providers. Leave empty to use provider defaults.

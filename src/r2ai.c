@@ -785,16 +785,12 @@ static bool cb_r2ai_http_backend(void *user, void *data) {
 static bool cb_r2ai_effort(void *user, void *data) {
 	RCore *core = user;
 	RConfigNode *node = data;
-	const char *levels[] = { "automatic", "disabled", "low", "medium", "high", NULL };
-	int i;
-	for (i = 0; levels[i]; i++) {
-		if (*node->value == '?') {
-			r_cons_println (core->cons, levels[i]);
-		} else if (!strcmp (node->value, levels[i])) {
-			return true;
-		}
-	}
-	if (*node->value != '?') {
+	R2AIArgs args = { 0 };
+	if (*node->value == '?') {
+		r_cons_println (core->cons, "default\ndisabled 0\nminimal 256\nlow 1024\nmedium 4096\nhigh 8192\nxhigh 32768\nmax 65536\n<number of tokens>");
+	} else if (r2ai_parse_effort (node->value, &args)) {
+		return true;
+	} else {
 		R_LOG_ERROR ("Invalid effort '%s'. See e r2ai.effort=?", node->value);
 	}
 	return false;
@@ -853,10 +849,10 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.cacheck", "Warn when chat requests are not append-only and may miss provider prompt-cache hits");
 	r_config_set_i (core->config, "r2ai.max_tokens", 4096); // max output tokens, or max total tokens
 	r_config_desc (core->config, "r2ai.max_tokens", "Maximum tokens for LLM responses (output/total depending on provider)");
-	r_config_set_cb (core->config, "r2ai.effort", "automatic", &cb_r2ai_effort);
-	r_config_desc (core->config, "r2ai.effort", "Reasoning effort (automatic, disabled, low, medium, high). Overrides thinking_tokens unless automatic");
+	r_config_set_cb (core->config, "r2ai.effort", "default", &cb_r2ai_effort);
+	r_config_desc (core->config, "r2ai.effort", "Reasoning effort in tokens or by name (default, disabled, minimal, low, medium, high, xhigh, max)");
 	r_config_set_i (core->config, "r2ai.thinking_tokens", 0);
-	r_config_desc (core->config, "r2ai.thinking_tokens", "Number of tokens reserved for internal thinking/context messages");
+	r_config_desc (core->config, "r2ai.thinking_tokens", "Deprecated: use r2ai.effort instead. Only used when effort is default");
 	r_config_set (core->config, "r2ai.temperature", "");
 	r_config_desc (core->config, "r2ai.temperature", "Sampling temperature for HTTP requests (empty uses the provider default)");
 	r_config_set_b (core->config, "r2ai.deterministic", false);

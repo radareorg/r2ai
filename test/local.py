@@ -234,11 +234,18 @@ def test(cli, plugin, server, workdir):
     assert len(server.requests) == before
     assert call("-e", "stream=true", "test").returncode == 2
     assert "reasoning_effort" not in server.requests[-1]
-    assert call("-e", "effort=invalid", "test").returncode == 2
-    for level in ("low", "medium", "high", "disabled", "automatic"):
-        result = call("-e", f"effort={level}", "test")
-        expected = {"disabled": "none", "automatic": None}.get(level, level)
-        assert result.returncode == 0 and server.requests[-1].get("reasoning_effort") == expected, result
+    before = len(server.requests)
+    for invalid in ("invalid", "-1", "3.5", "12abc", "2147483648", "999999999999999999999"):
+        assert call("-e", f"effort={invalid}", "test").returncode == 2, invalid
+    assert len(server.requests) == before
+    for level, expected in {
+        "default": None, "automatic": None, "auto": None, "disabled": "none", "off": "none",
+        "none": "none", "0": "none", "minimal": "minimal", "1": "minimal", "256": "minimal",
+        "low": "low", "1024": "low", "2048": "low", "medium": "medium", "4096": "medium",
+        "high": "high", "8192": "high", "X-High": "xhigh", "32768": "xhigh", "max": "xhigh",
+    }.items():
+        result = call("-e", "thinking_tokens=1024", "-e", f"effort={level}", "test")
+        assert result.returncode == 0 and server.requests[-1].get("reasoning_effort") == expected, (level, result)
     for value, deterministic, expected in [("0.37", "false", 0.37), ("0", "false", 0), ("0.4", "true", 0)]:
         result = call("-e", f"temperature={value}", "-e", f"deterministic={deterministic}", "test")
         assert result.returncode == 0 and abs(server.requests[-1]["temperature"] - expected) < 1e-5, result

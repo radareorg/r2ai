@@ -147,6 +147,7 @@ typedef struct {
 	int max_tokens;
 	int thinking_tokens;
 	const char *effort; // NULL uses the existing token configuration
+	bool numeric_effort;
 	float temperature;
 	bool deterministic; // greedy sampling to remove randomness from responses
 	bool dorag;

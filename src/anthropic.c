@@ -19,11 +19,11 @@ R_IPI char *r2ai_anthropic_request(const R2AIArgs *args, bool vertex) {
 	}
 	pj_kn (pj, "max_tokens", args->max_tokens? args->max_tokens: 4096);
 	int budget = args->thinking_tokens;
-	if (args->effort && budget) {
+	if (args->effort && !args->numeric_effort && budget) {
 		// Reserve room for the reply even with the default 4096 token limit.
 		const int limit = args->max_tokens? args->max_tokens: 4096;
-		const int cap = !strcmp (args->effort, "high")? limit - limit / 4: limit / 2;
-		budget = R_MIN (budget, cap);
+		const int cap = budget >= 8192? limit - limit / 4: limit / 2;
+		budget = R_MIN (R_MAX (budget, 1024), cap);
 		if (budget < 1024) {
 			R_LOG_WARN ("Increase r2ai.max_tokens to allow at least 1024 thinking tokens");
 		}
