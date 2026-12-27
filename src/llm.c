@@ -5,7 +5,6 @@
 #include "r2ai.h"
 #include "r2ai_priv.h"
 #include <string.h>
-#include <limits.h>
 
 static const R2AIProvider r2ai_providers[] = {
 	{ "openai", "https://api.openai.com/v1", R2AI_API_OPENAI_COMPATIBLE, true, true },
@@ -21,6 +20,7 @@ static const R2AIProvider r2ai_providers[] = {
 	{ "openrouter", "https://openrouter.ai/api/v1", R2AI_API_OPENAI_COMPATIBLE, true, true },
 	{ "groq", "https://api.groq.com/openai/v1", R2AI_API_OPENAI_COMPATIBLE, true, true },
 	{ "mistral", "https://api.mistral.ai/v1", R2AI_API_OPENAI_COMPATIBLE, true, true },
+	{ "vllm", "http://127.0.0.1:8000/v1", R2AI_API_OPENAI_COMPATIBLE, false, true },
 	{ "lmstudio", "http://127.0.0.1:1234/v1", R2AI_API_OPENAI_COMPATIBLE, false, true },
 	{ "deepseek", "https://api.deepseek.com/v1", R2AI_API_OPENAI_COMPATIBLE, true, true },
 	{ "vertex", NULL, R2AI_API_VERTEX_GEMINI, false, false },
@@ -157,43 +157,24 @@ R_IPI const char *r2ai_system_prompt(RCore *core, const char *sysp) {
 	return R_STR_ISNOTEMPTY (sysp)? sysp: r_config_get (core->config, "r2ai.system");
 }
 
-// Keep the exact budget for token APIs and the nearest preset for named APIs.
-R_IPI bool r2ai_parse_effort(const char *value, R2AIArgs *args) {
+R_IPI bool r2ai_parse_effort(const char *value, const char **effort) {
 	static const struct {
 		const char *name;
-		int tokens;
 		const char *aliases[5];
 	} levels[] = {
-		{ "disabled", 0, { "off", "none", "nothink" } },
-		{ "minimal", 256, { "min" } },
-		{ "low", 1024, { "l" } },
-		{ "medium", 4096, { "med", "m" } },
-		{ "high", 8192, { "h" } },
-		{ "xhigh", 32768, { "extrahigh", "veryhigh", "xh" } },
-		{ "max", 65536, { "maximum", "ultra" } },
+		{ NULL, { "default", "automatic", "auto", "clear" } },
+		{ "disabled", { "off", "none", "nothink" } },
+		{ "minimal", { "min" } },
+		{ "low", { "l" } },
+		{ "medium", { "med", "m" } },
+		{ "high", { "h" } },
+		{ "xhigh", { "extrahigh", "veryhigh", "xh" } },
+		{ "max", { "maximum", "ultra" } },
 	};
 	if (R_STR_ISEMPTY (value)) {
 		return false;
 	}
 	int i, j;
-	args->numeric_effort = *value >= '0' && *value <= '9';
-	if (args->numeric_effort) {
-		int tokens = 0;
-		while (*value) {
-			int digit = *value++ - '0';
-			if (digit < 0 || digit > 9 || tokens > (INT_MAX - digit) / 10) {
-				return false;
-			}
-			tokens = tokens * 10 + digit;
-		}
-		i = tokens? 1: 0;
-		while (i + 1 < R_ARRAY_SIZE (levels) && tokens > (levels[i].tokens + levels[i + 1].tokens) / 2) {
-			i++;
-		}
-		args->thinking_tokens = tokens;
-		args->effort = levels[i].name;
-		return true;
-	}
 	char key[16];
 	i = 0;
 	while (*value) {
@@ -207,18 +188,14 @@ R_IPI bool r2ai_parse_effort(const char *value, R2AIArgs *args) {
 	}
 	key[i] = 0;
 	r_str_case (key, false);
-	if (!strcmp (key, "automatic") || !strcmp (key, "auto") || !strcmp (key, "default") || !strcmp (key, "clear")) {
-		args->effort = NULL;
-		args->thinking_tokens = 0;
-		return true;
-	}
 	for (i = 0; i < R_ARRAY_SIZE (levels); i++) {
-		for (j = 0; levels[i].aliases[j] && strcmp (key, levels[i].aliases[j]); j++) {
-			// Look for an alias.
+		const char *name = levels[i].name;
+		bool match = name && !strcmp (key, name);
+		for (j = 0; !match && levels[i].aliases[j]; j++) {
+			match = !strcmp (key, levels[i].aliases[j]);
 		}
-		if (levels[i].aliases[j] || !strcmp (key, levels[i].name)) {
-			args->effort = levels[i].name;
-			args->thinking_tokens = levels[i].tokens;
+		if (match) {
+			*effort = name;
 			return true;
 		}
 	}
@@ -268,18 +245,30 @@ static R2AI_ChatResponse *request_reply(RCorePluginSession *cps, R2AIArgs args) 
 	args.deterministic = r_config_get_b (core->config, "r2ai.deterministic");
 
 	const char *effort = r_config_get (core->config, "r2ai.effort");
-	if (!r2ai_parse_effort (effort, &args)) {
+	if (!r2ai_parse_effort (effort, &args.effort)) {
 		*args.error = r_str_newf ("Invalid reasoning effort: %s", effort);
 		goto cleanup;
 	}
-	if (!args.effort) {
-		args.thinking_tokens = r_config_get_i (core->config, "r2ai.thinking_tokens");
+	args.thinking_budget = atoi (r_config_get (core->config, "r2ai.thinking_budget"));
+	if (args.thinking_budget < 0) {
+		const int legacy = r_config_get_i (core->config, "r2ai.thinking_tokens");
+		if (legacy > 0) {
+			args.thinking_budget = legacy;
+		}
 	}
-	if (args.numeric_effort && args.thinking_tokens && (prov->api_type == R2AI_API_ANTHROPIC || prov->api_type == R2AI_API_VERTEX_ANTHROPIC)) {
-		const int limit = args.max_tokens? args.max_tokens: 4096;
-		if (args.thinking_tokens < 1024 || args.thinking_tokens >= limit) {
-			*args.error = r_str_newf ("Anthropic effort must be 0 or at least 1024 and below max_tokens (%d)", limit);
-			goto cleanup;
+	if (!args.thinking_budget || (args.effort && !strcmp (args.effort, "disabled"))) {
+		args.effort = "disabled";
+		args.thinking_budget = 0;
+	}
+	if (prov->api_type == R2AI_API_ANTHROPIC || prov->api_type == R2AI_API_VERTEX_ANTHROPIC) {
+		if (!r2ai_anthropic_budget_supported (args.model)) {
+			args.thinking_budget = -1;
+		} else if (args.thinking_budget > 0) {
+			const int limit = args.max_tokens? args.max_tokens: 4096;
+			if (args.thinking_budget < 1024 || args.thinking_budget >= limit) {
+				*args.error = r_str_newf ("Anthropic thinking_budget must be 0 or at least 1024 and below max_tokens (%d)", limit);
+				goto cleanup;
+			}
 		}
 	}
 

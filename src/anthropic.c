@@ -3,6 +3,15 @@
 #include "r2ai.h"
 #include "r2ai_priv.h"
 
+// Manual budgets are only supported on older Claude generations.
+R_IPI bool r2ai_anthropic_budget_supported(const char *model) {
+	return strstr (model, "claude-3-7") || strstr (model, "claude-3.7")
+		|| strstr (model, "sonnet-4-0") || strstr (model, "opus-4-0")
+		|| strstr (model, "-4-2025") || strstr (model, "-4-1")
+		|| strstr (model, "-4-5") || strstr (model, "-4-6")
+		|| strstr (model, "-4.5") || strstr (model, "-4.6");
+}
+
 // request body, vertex takes the api version in the body and the model in the url
 R_IPI char *r2ai_anthropic_request(const R2AIArgs *args, bool vertex) {
 	char *messages = r_list_empty (args->messages)? NULL: r2ai_msgs_to_anthropic_json (args->messages);
@@ -18,24 +27,31 @@ R_IPI char *r2ai_anthropic_request(const R2AIArgs *args, bool vertex) {
 		pj_ks (pj, "model", args->model);
 	}
 	pj_kn (pj, "max_tokens", args->max_tokens? args->max_tokens: 4096);
-	int budget = args->thinking_tokens;
-	if (args->effort && !args->numeric_effort && budget) {
-		// Reserve room for the reply even with the default 4096 token limit.
-		const int limit = args->max_tokens? args->max_tokens: 4096;
-		const int cap = budget >= 8192? limit - limit / 4: limit / 2;
-		budget = R_MIN (R_MAX (budget, 1024), cap);
-		if (budget < 1024) {
-			R_LOG_WARN ("Increase r2ai.max_tokens to allow at least 1024 thinking tokens");
-		}
-	}
-	if (budget >= 1024) {
+	const int budget = args->thinking_budget;
+	const bool manual = r2ai_anthropic_budget_supported (args->model);
+	const bool adaptive = !manual || strstr (args->model, "-4-6") || strstr (args->model, "-4.6");
+	const bool disabled = args->effort && !strcmp (args->effort, "disabled");
+	if (budget > 0 || (adaptive && args->effort && !disabled)) {
 		if (args->deterministic || args->temperature >= 0) {
 			R_LOG_WARN ("Anthropic thinking mode overrides sampling settings");
 		}
 		pj_ko (pj, "thinking");
-		pj_ks (pj, "type", "enabled");
-		pj_kn (pj, "budget_tokens", budget);
+		pj_ks (pj, "type", budget > 0? "enabled": "adaptive");
+		if (budget > 0) {
+			pj_kn (pj, "budget_tokens", budget);
+		}
 		pj_end (pj);
+		if (budget <= 0) {
+			const char *level = args->effort;
+			if (!strcmp (level, "minimal")) {
+				level = "low";
+			} else if (manual && !strcmp (level, "xhigh")) {
+				level = "high";
+			}
+			pj_ko (pj, "output_config");
+			pj_ks (pj, "effort", level);
+			pj_end (pj);
+		}
 	} else if (args->deterministic) {
 		// top_p is not sent because newer models reject it along with temperature
 		pj_kn (pj, "temperature", 0);

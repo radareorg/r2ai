@@ -235,17 +235,38 @@ def test(cli, plugin, server, workdir):
     assert call("-e", "stream=true", "test").returncode == 2
     assert "reasoning_effort" not in server.requests[-1]
     before = len(server.requests)
-    for invalid in ("invalid", "-1", "3.5", "12abc", "2147483648", "999999999999999999999"):
+    for invalid in ("invalid", "0", "1", "4096", "-1", "3.5", "12abc"):
         assert call("-e", f"effort={invalid}", "test").returncode == 2, invalid
+    for invalid in ("high", "-2", "3.5", "12abc", "2147483648", "999999999999999999999"):
+        assert call("-e", f"thinking_budget={invalid}", "test").returncode == 2, invalid
     assert len(server.requests) == before
     for level, expected in {
         "default": None, "automatic": None, "auto": None, "disabled": "none", "off": "none",
-        "none": "none", "0": "none", "minimal": "minimal", "1": "minimal", "256": "minimal",
-        "low": "low", "1024": "low", "2048": "low", "medium": "medium", "4096": "medium",
-        "high": "high", "8192": "high", "X-High": "xhigh", "32768": "xhigh", "max": "xhigh",
+        "none": "none", "minimal": "minimal", "low": "low", "medium": "medium",
+        "high": "high", "X-High": "xhigh", "max": "max",
     }.items():
-        result = call("-e", "thinking_tokens=1024", "-e", f"effort={level}", "test")
+        result = call("-e", "thinking_budget=3001", "-e", f"effort={level}", "test")
         assert result.returncode == 0 and server.requests[-1].get("reasoning_effort") == expected, (level, result)
+        assert "thinking_token_budget" not in server.requests[-1]
+
+    def reasoning(provider, budget, effort="default", *options):
+        env[provider.upper() + "_API_KEY"] = "fixture"
+        result = call("-p", provider, "-e", f"thinking_budget={budget}", "-e", f"effort={effort}", *options, "test")
+        assert result.returncode == 0, result
+        return server.requests[-1]
+
+    vllm = reasoning("vllm", 3001, "medium")
+    assert vllm["thinking_token_budget"] == 3001 and vllm["reasoning_effort"] == "medium"
+    assert "thinking_token_budget" not in reasoning("vllm", -1)
+    assert reasoning("vllm", 0, "high")["reasoning_effort"] == "none"
+    assert reasoning("vllm", -1, "default", "-e", "thinking_tokens=1234")["thinking_token_budget"] == 1234
+    assert reasoning("vllm", 3001, "default", "-e", "thinking_tokens=1234")["thinking_token_budget"] == 3001
+    assert "thinking_token_budget" not in reasoning("vllm", 3001, "disabled")
+    assert reasoning("openrouter", 3001, "high")["reasoning"] == {"max_tokens": 3001}
+    assert reasoning("openrouter", -1, "high")["reasoning"] == {"effort": "high"}
+    for provider in ("deepseek", "ollama", "openai"):
+        body = reasoning(provider, 3001)
+        assert not {"thinking_token_budget", "thinking", "reasoning_effort", "reasoning"}.intersection(body), body
     for value, deterministic, expected in [("0.37", "false", 0.37), ("0", "false", 0), ("0.4", "true", 0)]:
         result = call("-e", f"temperature={value}", "-e", f"deterministic={deterministic}", "test")
         assert result.returncode == 0 and abs(server.requests[-1]["temperature"] - expected) < 1e-5, result

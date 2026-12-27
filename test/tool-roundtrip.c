@@ -182,13 +182,33 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 	char *copy = strdup (data);
 	RJson *request = r_json_parse (copy);
 	assert (request);
-	if (fixture == ANTHROPIC_CHAT) {
+	if (fixture == OLLAMA_CHAT) {
+		check_string (request, "think", "medium");
+		assert (!r_json_get (request, "thinking_token_budget"));
+		assert (!r_json_get (request, "reasoning_effort"));
+	} else if (fixture == ANTHROPIC_CHAT) {
 		const RJson *thinking = r_json_get (request, "thinking");
-		check_string (thinking, "type", "enabled");
-		assert (r_json_get_num (thinking, "budget_tokens") == 3001);
+		if (!strcmp (r_config_get (core->config, "r2ai.api"), "vertex-anthropic")) {
+			check_string (thinking, "type", "adaptive");
+			assert (!r_json_get (thinking, "budget_tokens"));
+			check_string (r_json_get (request, "output_config"), "effort", "medium");
+		} else {
+			check_string (thinking, "type", "enabled");
+			assert (r_json_get_num (thinking, "budget_tokens") == 3001);
+			assert (!r_json_get (request, "output_config"));
+		}
 	} else if (fixture == GEMINI_CHAT) {
 		const RJson *config = r_json_get (request, "generationConfig");
-		assert (r_json_get_num (r_json_get (config, "thinkingConfig"), "thinkingBudget") == 3001);
+		const RJson *thinking = r_json_get (config, "thinkingConfig");
+		if (!strcmp (name, "vertex_gemini")) {
+			assert (strstr (url, "/models/" R2AI_GEMINI_DEFAULT_MODEL ":generateContent"));
+			check_string (thinking, "thinkingLevel", "MEDIUM");
+			assert (!r_json_get (thinking, "thinkingBudget"));
+		} else {
+			assert (strstr (url, "/models/gemini-2.5-flash:generateContent"));
+			assert (r_json_get_num (thinking, "thinkingBudget") == 3001);
+			assert (!r_json_get (thinking, "thinkingLevel"));
+		}
 	}
 	const bool gemini = fixture == GEMINI_CHAT || fixture == GEMINI_RAW || fixture == FRONTEND_RAW;
 	const bool vertex = !strcmp (name, "vertex_gemini");
@@ -311,7 +331,6 @@ char *r2ai_post(RCore *core, const char *name, const char *url, const char **hea
 			check_string (parameters, "type", "object");
 			const RJson *properties = r_json_get (parameters, "properties");
 			check_string (r_json_get (properties, "command"), "type", "string");
-			assert (strstr (url, "/models/" R2AI_GEMINI_DEFAULT_MODEL ":generateContent"));
 		} else if (fixture != ANTHROPIC_CHAT) {
 			tool = r_json_get (tool, "function");
 		}
@@ -688,6 +707,9 @@ int main(int argc, char **argv) {
 	requests = 0;
 	decline_first = false;
 	fixture = OLLAMA_CHAT;
+	r_config_set (cfg, "r2ai.effort", "medium");
+	r_config_set (cfg, "r2ai.thinking_budget", "3001");
+	r_config_set (cfg, "r2ai.model", "gpt-oss:20b");
 	r_config_set_b (cfg, "r2ai.async", false);
 	r_config_set_b (cfg, "r2ai.auto.yolo", true);
 	r_config_set_b (cfg, "r2ai.quiet", true);
@@ -702,7 +724,7 @@ int main(int argc, char **argv) {
 	requests = 0;
 	expected_context = NULL;
 	r_config_set (cfg, "r2ai.auto.init_commands", "");
-	r_config_set (cfg, "r2ai.effort", "3001");
+	r_config_set (cfg, "r2ai.model", "claude-sonnet-4-5");
 	fixture = ANTHROPIC_CHAT;
 	r_sys_setenv ("ANTHROPIC_API_KEY", "fixture");
 	r_config_set (cfg, "r2ai.api", "anthropic");
@@ -718,11 +740,13 @@ int main(int argc, char **argv) {
 	state->vertex_token_expiry = UT64_MAX;
 	r_sys_setenv ("GOOGLE_CLOUD_PROJECT", "fixture");
 	r_sys_setenv ("GOOGLE_CLOUD_REGION", "fixture");
+	r_config_set (cfg, "r2ai.model", "claude-opus-4-7");
 	r_config_set (cfg, "r2ai.api", "vertex-anthropic");
 	cmd_r2ai (&cps, "-a fixture query");
 	assert (requests == 2);
 
 	requests = 0;
+	r_config_set (cfg, "r2ai.model", "gemini-2.5-flash");
 	fixture = GEMINI_CHAT;
 	r_sys_setenv ("GEMINI_API_KEY", "fixture");
 	r_config_set (cfg, "r2ai.api", "gemini");
@@ -733,6 +757,7 @@ int main(int argc, char **argv) {
 	assert (!strcmp (answer->reasoning_content, "fixture reasoning"));
 
 	requests = 0;
+	r_config_set (cfg, "r2ai.model", "");
 	r_config_set (cfg, "r2ai.api", "vertex");
 	r_config_set_b (cfg, "r2ai.async", true);
 	cmd_r2ai (&cps, "-a fixture query");

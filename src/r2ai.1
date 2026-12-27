@@ -151,14 +151,18 @@ Warn when chat requests are not append-only and may miss provider prompt-cache h
 Maximum output tokens or total tokens.
 .TP
 .B r2ai.effort
-Set a decimal thinking token budget or a preset (minimal, low, medium, high,
-xhigh, max). Use 0, off, none or disabled to request no thinking.
-Use default to restore the previous behavior. Named APIs receive the nearest
-positive preset for positive budgets. Support depends on the provider.
-Anthropic requires a positive budget to be at least 1024 and below r2ai.max_tokens.
+Set a named reasoning level (default, disabled, minimal, low, medium, high,
+xhigh, max). Use off or none as aliases for disabled.
+.TP
+.B r2ai.thinking_budget
+Optional thinking token count. Use -1 to leave the budget unset, 0 to request
+thinking off or a positive decimal integer. Disabled effort or a zero budget
+takes priority. Providers without budget support omit positive budgets.
+Use -p vllm to send both effort and budget to a compatible vLLM server.
+OpenRouter gives an explicit budget priority over effort.
 .TP
 .B r2ai.thinking_tokens
-Deprecated. Use r2ai.effort instead. This setting only applies at default effort.
+Deprecated. Positive values apply when r2ai.thinking_budget is unset.
 .TP
 .B r2ai.temperature
 Sampling temperature for HTTP providers. Leave empty to use provider defaults.

@@ -141,8 +141,9 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.apitype | Use chat completions (default) or the native Ollama `generate` operation. |
 | r2ai.cacheck | Warn when chat requests are not append-only and may miss provider prompt-cache hits. |
 | r2ai.max_tokens  | Maximum output tokens or maximum total tokens. Check the appropriate limits for your model     |
-| r2ai.effort | Reasoning level or decimal token budget. Use `e r2ai.effort=high` in radare2 or `r2ai -e effort=3000 "Explain this code"` in the CLI. Use `0`, `off`, or `none` to request no thinking. |
-| r2ai.thinking_tokens | Deprecated. Migrate to `r2ai.effort`. Old values still apply when effort is `default`. |
+| r2ai.effort | Named reasoning level. Use `default` for the provider default, or `disabled`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. |
+| r2ai.thinking_budget | Optional thinking token count. Use `-1` (unset), `0` (request thinking off), or a positive decimal integer. |
+| r2ai.thinking_tokens | Deprecated. A positive value supplies the budget when `r2ai.thinking_budget` is unset. |
 | r2ai.temperature | Sampling temperature for HTTP requests. Empty uses the provider default. Set only for models that accept temperature. |
 | r2ai.deterministic | Request greedy sampling with zero temperature. Anthropic thinking mode overrides sampling controls. ACP agents manage sampling separately. |
 | r2ai.cmds        | R2 command to issue and send output in context to model                                        |
@@ -169,20 +170,34 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.debug | Log HTTP methods, endpoints with URL credentials, queries and fragments removed, and response status codes. Defaults to `false`. |
 | r2ai.http.headers | Extra HTTP headers to inject in every provider request. One per line, '\n' separated, e.g. `Authorization: Bearer x\nUser-Agent: r2ai/1.0`. Defaults to `R2AI_HEADERS`. |
 
-### Reasoning effort
+### Reasoning effort and token budgets
 
-Run `e r2ai.effort=?` to list presets. The token equivalents are
-`minimal` (256), `low` (1024), `medium` (4096), `high` (8192),
-`xhigh` (32768), and `max` (65536). Use `default` to reset the override.
-`auto` and `automatic` are aliases for `default` and do not adapt per task.
+Set a named level with `e r2ai.effort=medium`. Run `e r2ai.effort=?` to list
+levels. The aliases `off` and `none` mean `disabled`. The aliases `auto` and
+`automatic` mean `default`. For a token count, use `e r2ai.thinking_budget=3000`.
+If you previously used `effort=3000`, change it to `thinking_budget=3000`.
 
-Gemini, Anthropic, and OpenRouter receive explicit positive budgets directly.
-For Anthropic, choose at least 1024 tokens and set `r2ai.max_tokens` higher
-to leave room for the answer. Named Anthropic presets adjust to fit.
-For APIs that require names, positive counts select the nearest preset
-(ties round down), then the provider mapping applies. For example, 3000
-selects `medium` on an OpenAI-compatible endpoint. Available levels depend
-on the provider and model. ACP agents manage their own reasoning.
+The two controls are independent. r2ai never estimates a token count from a
+level or vice versa. A zero budget or disabled effort takes priority over
+any request to enable thinking. Some models cannot turn thinking off.
+`r2ai.max_tokens` remains the overall generation limit.
+
+| Provider | Request behavior |
+|---|---|
+| vLLM | Use `-p vllm` (default URL `http://127.0.0.1:8000/v1`). Sends `thinking_token_budget` and `reasoning_effort` independently. The server needs a compatible reasoning parser and token boundaries to enforce the budget. |
+| OpenRouter | Sends `reasoning.max_tokens` for a positive budget, otherwise `reasoning.effort` for a named level. |
+| Claude | Manual budgets on supported older models must be at least 1024 and below `max_tokens`. Where both modes exist, an explicit budget takes priority. Adaptive models use named effort. |
+| Gemini | Gemini 2.5 uses `thinkingBudget`. Gemini 3 uses `thinkingLevel`. |
+| OpenAI-compatible, DeepSeek, Ollama | Positive budgets are omitted. Available levels and on/off controls depend on the model. |
+| ACP | The agent manages its own reasoning. |
+
+For example, to request both controls on a compatible local vLLM server:
+
+```sh
+r2ai -p vllm -m my-model -e effort=medium -e thinking_budget=3000 "Explain this code"
+```
+
+### Provider and async settings
 
 For native Ollama chat, set the API root to a URL ending in `/api`, such as `http://localhost:11434/api`.
 

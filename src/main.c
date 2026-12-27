@@ -177,7 +177,8 @@ int main(int argc, const char **argv) {
 						: r_str_newf ("r2ai.%s", var);
 					if ((!strcmp (key, "r2ai.api") && !r2ai_get_provider (value))
 							|| !r_config_set (core->config, key, value)
-							|| (!strcmp (key, "r2ai.effort") && strcmp (r_config_get (core->config, key), value))) {
+							|| ((!strcmp (key, "r2ai.effort") || !strcmp (key, "r2ai.thinking_budget"))
+								&& strcmp (r_config_get (core->config, key), value))) {
 						R_LOG_ERROR ("Invalid setting: %s", key);
 						status = 2;
 					}

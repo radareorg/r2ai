@@ -140,7 +140,7 @@ static char *chat_request_json(RCorePluginSession *cps, const R2AIArgs *args, co
 	pj_o (pj);
 	pj_ks (pj, "model", model);
 	pj_kb (pj, "stream", false);
-	const bool enabled = args->thinking_tokens > 0;
+	const bool enabled = args->effort && strcmp (args->effort, "disabled");
 	const char *level = enabled? args->effort: "none";
 	if (args->effort && is_ollama_provider) {
 		if (!strcmp (level, "xhigh") || !strcmp (level, "max")) {
@@ -153,7 +153,8 @@ static char *chat_request_json(RCorePluginSession *cps, const R2AIArgs *args, co
 		if (args->effort && strstr (model, "gpt-oss")) {
 			pj_ks (pj, "think", level);
 		} else {
-			pj_kb (pj, "think", args->thinking_tokens > 0);
+			const bool legacy_think = !args->effort && r_config_get_i (cps->core->config, "r2ai.thinking_tokens") > 0;
+			pj_kb (pj, "think", enabled || legacy_think);
 		}
 		pj_ko (pj, "options");
 		if (args->max_tokens) {
@@ -177,19 +178,19 @@ static char *chat_request_json(RCorePluginSession *cps, const R2AIArgs *args, co
 			pj_kd (pj, "temperature", args->deterministic? 0: args->temperature);
 		}
 	}
-	if (args->effort) {
-		if (!strcmp (level, "max") && strcmp (provider, "deepseek")) {
-			level = "xhigh";
+	if (!strcmp (provider, "vllm") && args->thinking_budget > 0) {
+		pj_kn (pj, "thinking_token_budget", args->thinking_budget);
+	}
+	if (!strcmp (provider, "openrouter") && (args->thinking_budget > 0 || args->effort)) {
+		pj_ko (pj, "reasoning");
+		if (args->thinking_budget > 0) {
+			pj_kn (pj, "max_tokens", args->thinking_budget);
+		} else {
+			pj_ks (pj, "effort", level);
 		}
-		if (!strcmp (provider, "openrouter")) {
-			pj_ko (pj, "reasoning");
-			if (args->numeric_effort && enabled) {
-				pj_kn (pj, "max_tokens", args->thinking_tokens);
-			} else {
-				pj_ks (pj, "effort", level);
-			}
-			pj_end (pj);
-		} else if (!strcmp (provider, "deepseek")) {
+		pj_end (pj);
+	} else if (args->effort && !use_ollama) {
+		if (!strcmp (provider, "deepseek")) {
 			pj_ko (pj, "thinking");
 			pj_ks (pj, "type", enabled? "enabled": "disabled");
 			pj_end (pj);

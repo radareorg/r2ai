@@ -127,9 +127,24 @@ R_IPI char *r2ai_gemini_request(const R2AIArgs *args) {
 	pj_end (pj);
 	function_declarations (pj, args->tools);
 	pj_ko (pj, "generationConfig");
-	if (args->effort) {
+	const bool budget_model = strstr (args->model, "gemini-2.5");
+	const bool pro = strstr (args->model, "-pro");
+	if (budget_model && args->thinking_budget >= 0 && (args->thinking_budget || !pro)) {
 		pj_ko (pj, "thinkingConfig");
-		pj_kn (pj, "thinkingBudget", args->thinking_tokens);
+		pj_kn (pj, "thinkingBudget", args->thinking_budget);
+		pj_end (pj);
+	} else if (!budget_model && args->effort && strcmp (args->effort, "disabled")) {
+		const char *level = args->effort;
+		if (!strcmp (level, "max") || !strcmp (level, "xhigh")) {
+			level = "high";
+		} else if (pro && !strcmp (level, "minimal")) {
+			level = "low";
+		}
+		char *upper = strdup (level);
+		r_str_case (upper, true);
+		pj_ko (pj, "thinkingConfig");
+		pj_ks (pj, "thinkingLevel", upper);
+		free (upper);
 		pj_end (pj);
 	}
 	if (args->max_tokens > 0) {

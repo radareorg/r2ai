@@ -152,7 +152,8 @@ R_IPI bool r2ai_edit_config_file(RCons *cons, const char *path, const char *defa
 R_IPI bool r2ai_cmd_edit(RCorePluginSession *cps, const char *suffix, bool reload);
 R_IPI bool r2ai_wizard_run(RCorePluginSession *cps, bool automatic);
 R_IPI const char *r2ai_model(RConfig *config, const char *provider);
-R_IPI bool r2ai_parse_effort(const char *value, R2AIArgs *args);
+R_IPI bool r2ai_parse_effort(const char *value, const char **effort);
+R_IPI bool r2ai_anthropic_budget_supported(const char *model);
 R_IPI const R2AIProvider *r2ai_get_provider(const char *name);
 R_IPI bool r2ai_is_generate_api(RCore *core);
 R_IPI const char *r2ai_system_prompt(RCore *core, const char *sysp);
