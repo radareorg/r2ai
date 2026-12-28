@@ -81,6 +81,15 @@ def test_visual(plugin, server, url, workdir, env):
         question = last["content"]
         if last["role"] == "tool":
             return answer("tool replied " + question)
+        if question == "ask":
+            pending.set()
+            release.wait(10)
+            questions = [{"title": "Export", "type": "multi", "question": "Choose formats",
+                          "options": [{"label": "PDF", "description": "Print"}, {"label": "HTML"}]},
+                         {"type": "confirm", "question": "Share it?", "recommended": 0}]
+            call = {"id": "decision", "type": "function", "function": {
+                "name": "ask_user", "arguments": json.dumps({"questions": questions})}}
+            return {"choices": [{"message": {"role": "assistant", "tool_calls": [call]}}]}
         if question == "tool":
             call = {"id": "test", "type": "function", "function": {
                 "name": "r2cmd", "arguments": json.dumps({"command": "?e confirmed"})}}
@@ -151,6 +160,23 @@ def test_visual(plugin, server, url, workdir, env):
             assert b"?e confirmed" in expect(b"/yes approve")
             os.write(master, b"/yes\r")
             assert b"?e confirmed" not in expect(b"tool replied confirmed")
+            pending.clear()
+            release.clear()
+            os.write(master, b"\x0eask\r")
+            assert pending.wait(10)
+            assert "ask_user" in [tool["function"]["name"] for tool in server.requests[-1]["tools"]]
+            os.write(master, b"unsent")
+            expect(b"> unsent")
+            release.set()
+            expect(b"PDF - Print")
+            os.write(master, b" \x1b[B \r")
+            expect(b"Share it?")
+            os.write(master, b"n\r")
+            expect(b"tool replied")
+            expect(b"> unsent")
+            result = server.requests[-1]["messages"][-1]
+            assert result["tool_call_id"] == "decision"
+            assert json.loads(result["content"]) == {"answers": [{"selected": ["PDF", "HTML"]}, {"selected": ["No"]}]}
             os.write(master, b"\x04")
             expect(b"]>")
             pending.clear()
@@ -275,6 +301,7 @@ def test(cli, plugin, server, workdir):
     result = call("-i", str(script), "-a", "hello")
     assert result.returncode == 0 and "script_marker" in result.stdout, result
     assert server.requests[-1]["tools"]
+    assert "ask_user" not in [tool["function"]["name"] for tool in server.requests[-1]["tools"]]
     assert "script_marker" not in str(server.requests[-1]["messages"])
 
     docs = Path(workdir) / "handbook"

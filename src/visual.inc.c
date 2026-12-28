@@ -118,6 +118,13 @@ static void chat_history(ChatView *v, R2AITask *t) {
 	if (!t) {
 		return;
 	}
+	if (t->state == R2AI_TASK_WAIT_INPUT) {
+		R2AIQuestions *qs = t->questions;
+		char *display = r2ai_question_display (qs, qs->cursor, qs->checked);
+		chat_message (v, display, CHAT_STATUS);
+		free (display);
+		return;
+	}
 	RListIter *it;
 	R2AI_Message *m;
 	r_list_foreach (t->messages, it, m) {
@@ -139,7 +146,7 @@ static void chat_history(ChatView *v, R2AITask *t) {
 }
 
 static const char *chat_badge(R2AITaskState st) {
-	if (st == R2AI_TASK_WAIT_APPROVE || st == R2AI_TASK_WAIT_FRONTEND) {
+	if (st == R2AI_TASK_WAIT_INPUT || st == R2AI_TASK_WAIT_APPROVE || st == R2AI_TASK_WAIT_FRONTEND) {
 		return "?";
 	}
 	return st == R2AI_TASK_COMPLETE? "": is_done (st)? "!": "*";
@@ -187,6 +194,9 @@ static const char *chat_hint(ChatView *v, R2AIChat *chat) {
 	}
 	if (v->notice) {
 		return v->notice;
+	}
+	if (v->state == R2AI_TASK_WAIT_INPUT) {
+		return "Enter submit  Esc skip  Space toggle  ^C cancel  PgUp/PgDn scroll";
 	}
 	if (chat->scroll) {
 		return "Up/Down scroll   End latest   Tab switch   Esc back";
@@ -299,7 +309,7 @@ static bool chat_refresh(ChatView *v, R2AITaskQueue *q, int width, int height, b
 		if (!t->chat) {
 			t->chat = R_NEW0 (R2AIChat);
 		}
-		chat = t->chat;
+		chat = t->state == R2AI_TASK_WAIT_INPUT? &t->questions->chat: t->chat;
 	}
 	R2AITaskState state = t? t->state: R2AI_TASK_COMPLETE;
 	ut64 sequence = t? t->tool_sequence: 0;
@@ -310,7 +320,7 @@ static bool chat_refresh(ChatView *v, R2AITaskQueue *q, int width, int height, b
 		}
 		int old = r_list_length (v->lines);
 		chat_history (v, t);
-		if (v->id == q->visual_id && !resize && chat->scroll) {
+		if (state != R2AI_TASK_WAIT_INPUT && v->id == q->visual_id && !resize && chat->scroll) {
 			chat->scroll += R_MAX (0, r_list_length (v->lines) - old);
 		}
 		v->id = q->visual_id;
@@ -557,14 +567,50 @@ static const char *chat_send(RCorePluginSession *cps, ChatView *v, const char *q
 		return continue_task (cps, v->id, query, true);
 	}
 	R2AITaskKind kind = r_config_get_b (cps->core->config, "r2ai.auto.query")? R2AI_TASK_AUTO: R2AI_TASK_QUERY;
-	R2AITask *t = task_new (cps, kind, query, query, false, NULL);
+	R2AITask *t = task_new (cps, kind, query, query, false, NULL, true);
 	t->chat = R_NEW0 (R2AIChat);
 	submit (cps, t);
 	return NULL;
 }
 
+/* Keep the question editor separate from the tab's unsent draft. */
+static void chat_answer(ChatView *v, R2AITask *t, int key, const char *utf8) {
+	R2AIQuestions *qs = t->questions;
+	const R2AIQuestion *q = &qs->items[qs->index];
+	RLineBuffer *b = &qs->chat.input;
+	v->notice = NULL;
+	if (key == CHAT_PGUP || key == CHAT_PGDN) {
+		qs->chat.scroll = R_MAX (0, qs->chat.scroll + (key == CHAT_PGUP? 1: -1) * (v->height - 3));
+	} else if (q->count && (key == CHAT_UP || key == CHAT_DOWN)) {
+		qs->cursor = (qs->cursor + q->count + (key == CHAT_UP? -1: 1)) % q->count;
+	} else if (key == ' ' && q->multi && !b->length) {
+		qs->checked ^= 1U << qs->cursor;
+	} else if (key == 3 || ((key == '\r' || key == '\n') && !strcmp (b->data, "/cancel"))) {
+		t->cancel_req = true;
+		r_th_sem_post (t->gate);
+	} else if (key == '\r' || key == '\n' || key == R_CONS_KEY_ESC) {
+		unsigned mask = qs->checked;
+		if (!mask && q->count) {
+			mask = 1U << qs->cursor;
+		}
+		char *result = NULL;
+		if (!r2ai_question_answer (qs, key == R_CONS_KEY_ESC? "/skip": b->data, mask, &result)) {
+			v->notice = "Invalid answer. Check the numbers or press Esc to skip.";
+		} else if (result) {
+			resume_tool_locked (t, result);
+		} else {
+			qs->chat = (R2AIChat){ 0 };
+			qs->checked = 0;
+			qs->cursor = 0;
+		}
+	} else {
+		chat_edit (v, b, key, utf8);
+	}
+	v->sequence = 0;
+}
+
 static bool chat_input(RCorePluginSession *cps, ChatView *v, int key, const char *utf8, bool *redraw) {
-	if (key == R_CONS_KEY_ESC || key == 3 || key == 4) {
+	if (key == 4 || (v->state != R2AI_TASK_WAIT_INPUT && (key == R_CONS_KEY_ESC || key == 3))) {
 		return false;
 	}
 	if (v->width < 16 || v->height < 4) {
@@ -575,6 +621,16 @@ static bool chat_input(RCorePluginSession *cps, ChatView *v, int key, const char
 	R2AITask *t = find_task_locked (q, v->id);
 	if (v->id && !t) {
 		queue_unlock (q);
+		return true;
+	}
+	if (t && v->state == R2AI_TASK_WAIT_INPUT && key != '\t' && key != CHAT_PREV && key != 14) {
+		task_lock (t);
+		if (t->state == v->state && t->tool_sequence == v->sequence && !t->cancel_req) {
+			chat_answer (v, t, key, utf8);
+		}
+		task_unlock (t);
+		queue_unlock (q);
+		*redraw = true;
 		return true;
 	}
 	R2AIChat *chat = t? t->chat: &q->blank;

@@ -78,6 +78,15 @@ Each tab has its own history. A `*` marks a running request, `?` means a
 tool is waiting and `!` marks an error. For a tool approval, review the
 arguments and enter `/yes` or `/no`. Use `/close` to remove a finished chat.
 
+Interactive visual chats can ask for decisions by default. Set `r2ai -e auto.ask=false`
+before opening a new chat to disable questions. Use Up and Down to move,
+Space to check multiple items, and Enter to submit. You can also type a
+number, comma-separated numbers or a custom answer. Prefix literal numbers
+with =. Esc skips one question and /cancel stops the run. Tab switches
+chats without losing your checks or draft. Command approvals stay separate.
+One-shot CLI requests, piped sessions, ordinary background jobs and external
+ACP agents do not receive this built-in tool.
+
 Visual chat uses the [async queue](../doc/advanced.md#async-conversations)
 even when `r2ai.async` is off. Reopen it in the same process to pick up where
 you left off. From the standalone `r2ai -V` command, Esc returns to the

@@ -46,6 +46,14 @@ typedef struct {
 } R2AIQuestion;
 
 typedef struct {
+	RLineBuffer input;
+	int scroll;
+} R2AIChat;
+
+typedef struct {
+	R2AIChat chat;
+	int cursor;
+	unsigned checked;
 	char *args;
 	RJson *root;
 	R2AIQuestion items[5];
@@ -76,11 +84,6 @@ typedef enum {
 	R2AI_TASK_AUTO,
 } R2AITaskKind;
 
-typedef struct {
-	RLineBuffer input;
-	int scroll;
-} R2AIChat;
-
 typedef struct r2ai_task_t {
 	int id;
 	R2AITaskKind kind;
@@ -101,6 +104,7 @@ typedef struct r2ai_task_t {
 	int max_runs;
 	RStrBuf *output; /* flushed by -si */
 	char *error;
+	R2AIQuestions *questions;
 	char *pending_tool_name;
 	char *pending_tool_args;
 	char *pending_tool_call_id;

@@ -41,7 +41,8 @@ static bool is_done(R2AITaskState st) {
 }
 
 static bool task_needs_force_kill_locked(const R2AITask *t) {
-	return !r2ai_is_acp (t->provider) && !is_done (t->state) && t->state != R2AI_TASK_WAIT_FRONTEND;
+	return !r2ai_is_acp (t->provider) && !is_done (t->state) && t->state != R2AI_TASK_WAIT_FRONTEND
+		&& t->state != R2AI_TASK_WAIT_INPUT;
 }
 
 static int task_age(const R2AITask *t) {
@@ -81,6 +82,8 @@ static void task_append_outputf(R2AITask *t, const char *fmt, ...) {
 }
 
 static void pending_clear(R2AITask *t) {
+	r2ai_questions_free (t->questions);
+	t->questions = NULL;
 	R_FREE (t->pending_tool_name);
 	R_FREE (t->pending_tool_args);
 	R_FREE (t->pending_tool_call_id);
@@ -318,6 +321,17 @@ static bool publish_tool(R2AITask *t, const R2AI_ToolCall *tc) {
 	t->pending_tool_args = strdup (tc->arguments);
 	t->pending_tool_call_id = strdup (tc->id);
 	t->tool_sequence++;
+	if (!strcmp (tc->name, "ask_user")) {
+		t->questions = r2ai_questions_new (tc->arguments);
+		if (t->questions) {
+			t->state = R2AI_TASK_WAIT_INPUT;
+		} else {
+			t->tool_result = strdup (R2AI_INVALID_QUESTIONS);
+			r_th_sem_post (t->gate);
+		}
+		task_unlock (t);
+		return true;
+	}
 	t->state = frontend? R2AI_TASK_WAIT_FRONTEND: R2AI_TASK_WAIT_APPROVE;
 	task_unlock (t);
 
@@ -500,7 +514,7 @@ R_IPI void r2ai_async_fini(R2AI_State *state) {
 	state->async = NULL;
 }
 
-static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, bool offsets, RList *history) {
+static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char *title, const char *query, bool offsets, RList *history, bool visual) {
 	RCore *core = cps->core;
 	R2AITask *t = R_NEW0 (R2AITask);
 	const bool auto_mode = kind == R2AI_TASK_AUTO;
@@ -559,15 +573,18 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	}
 	t->model = strdup (r2ai_model (core->config, t->provider));
 	t->max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
-	if (auto_mode || command_tool) {
-		RList *tools = r2ai_builtin_tools (core, cps->data, false);
+	if (auto_mode || command_tool || visual) {
+		RList *tools = r2ai_builtin_tools (core, cps->data, visual);
 		if (auto_mode) {
 			t->tools = tools? r_list_clone (tools, NULL): NULL;
 		} else {
-			const R2AI_Tool *tool = r2ai_tool_find (tools, "r2cmd");
-			if (tool) {
-				t->tools = r_list_new ();
-				r_list_append (t->tools, (void *)tool);
+			t->tools = r_list_new ();
+			RListIter *it;
+			R2AI_Tool *tool;
+			r_list_foreach (tools, it, tool) {
+				if (!strcmp (tool->name, "ask_user") || (command_tool && !strcmp (tool->name, "r2cmd"))) {
+					r_list_append (t->tools, tool);
+				}
 			}
 		}
 	}
@@ -614,11 +631,11 @@ static int submit(RCorePluginSession *cps, R2AITask *t) {
 }
 
 R_IPI int r2ai_async_query(RCorePluginSession *cps, const char *title, const char *query, bool offsets) {
-	return submit (cps, task_new (cps, R2AI_TASK_QUERY, title, query, offsets, NULL));
+	return submit (cps, task_new (cps, R2AI_TASK_QUERY, title, query, offsets, NULL, false));
 }
 
 R_IPI int r2ai_async_auto(RCorePluginSession *cps, const char *title, const char *query) {
-	return submit (cps, task_new (cps, R2AI_TASK_AUTO, title, query, false, NULL));
+	return submit (cps, task_new (cps, R2AI_TASK_AUTO, title, query, false, NULL, false));
 }
 
 static void drop_task_locked(R2AITaskQueue *q, R2AITask *t);
@@ -670,7 +687,7 @@ static void show_task_list(RCorePluginSession *cps, R2AITaskView mode) {
 			if (t->pending_tool_call_id) {
 				pj_ks (pj, "pending_tool_call_id", t->pending_tool_call_id);
 			}
-			if (t->state == R2AI_TASK_WAIT_FRONTEND || t->state == R2AI_TASK_WAIT_APPROVE) {
+			if (t->state == R2AI_TASK_WAIT_INPUT || t->state == R2AI_TASK_WAIT_FRONTEND || t->state == R2AI_TASK_WAIT_APPROVE) {
 				pj_kn (pj, "pending_tool_sequence", t->tool_sequence);
 			}
 			const char *out = r_strbuf_get (t->output);
@@ -712,7 +729,7 @@ static void show_task_list(RCorePluginSession *cps, R2AITaskView mode) {
 			if (show_status) {
 				int age = task_age (t);
 				r_cons_printf (core->cons, "%-4d %-6s %-13s %-4d  %s", t->id, kind_name (t->kind), state_name (t->state), age, r_str_get (t->title));
-				if ((t->state == R2AI_TASK_WAIT_APPROVE || t->state == R2AI_TASK_WAIT_FRONTEND) && t->pending_tool_name) {
+				if ((t->state == R2AI_TASK_WAIT_INPUT || t->state == R2AI_TASK_WAIT_APPROVE || t->state == R2AI_TASK_WAIT_FRONTEND) && t->pending_tool_name) {
 					r_cons_printf (core->cons, " [awaiting tool: %s]", t->pending_tool_name);
 				} else if (t->state == R2AI_TASK_ERROR && t->error) {
 					r_cons_printf (core->cons, " [err: %s]", t->error);
@@ -918,6 +935,9 @@ static void interact_once(RCorePluginSession *cps, int id) {
 		free (err);
 	}
 
+	if (st == R2AI_TASK_WAIT_INPUT) {
+		r_cons_println (core->cons, "Waiting for your answer in r2ai -V");
+	}
 	if (st == R2AI_TASK_WAIT_APPROVE) {
 		r_cons_printf (core->cons, Color_YELLOW "pending tool:" Color_RESET " %s\n", tool_name? tool_name: "?");
 		if (tool_args) {
@@ -1056,7 +1076,7 @@ static const char *continue_task(RCorePluginSession *cps, int id, const char *qu
 		}
 		return "Restore the original provider and session or press ^N for a new chat";
 	}
-	R2AITask *next = task_new (cps, kind, query, query, false, history);
+	R2AITask *next = task_new (cps, kind, query, query, false, history, visual);
 	next->acp = acp;
 	if (!visual) {
 		submit (cps, next);
