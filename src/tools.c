@@ -2,6 +2,7 @@
 
 #include "r2ai_priv.h"
 #include <limits.h>
+#include "questions.inc.c"
 
 R_API char *strip_command_comment(const char *input, char **comment_out) {
 	const char *hash_pos = strchr (input, '#');
@@ -68,7 +69,7 @@ static R2AI_Tool qjs_tool = {
 };
 
 // Function to get the tools instance from state
-R_API RList *r2ai_get_tools(RCore *core, R2AI_State *state) {
+R_IPI RList *r2ai_builtin_tools(RCore *core, R2AI_State *state, bool interactive) {
 	if (!state) {
 		return NULL;
 	}
@@ -84,7 +85,14 @@ R_API RList *r2ai_get_tools(RCore *core, R2AI_State *state) {
 	if (r_config_get_b (core->config, "r2ai.auto.usejs")) {
 		r_list_append (state->tools, (void *)&qjs_tool);
 	}
+	if (interactive && ask_enabled (core)) {
+		r_list_append (state->tools, &ask_tool);
+	}
 	return state->tools;
+}
+
+R_API RList *r2ai_get_tools(RCore *core, R2AI_State *state) {
+	return r2ai_builtin_tools (core, state, true);
 }
 
 R_IPI const R2AI_Tool *r2ai_tool_find(const RList *tools, const char *name) {
@@ -171,7 +179,7 @@ static RList *parse_tools(char *tools_json, bool frontend) {
 				R_LOG_ERROR ("Invalid frontend tool name: %s", name);
 				goto invalid;
 			}
-			if (!strcmp (name, r2cmd_tool.name) || !strcmp (name, qjs_tool.name) || r2ai_tool_find (tools, name)) {
+			if (!strcmp (name, r2cmd_tool.name) || !strcmp (name, qjs_tool.name) || !strcmp (name, ask_tool.name) || r2ai_tool_find (tools, name)) {
 				R_LOG_ERROR ("Reserved or duplicate frontend tool name: %s", name);
 				goto invalid;
 			}
@@ -685,6 +693,9 @@ static R2AI_ToolResult execute_tool_internal(RCorePluginSession *cps, const char
 		return result;
 	}
 
+	if (!strcmp (tool_name, ask_tool.name) && ask_enabled (core)) {
+		return ask_user (core, args);
+	}
 	R_LOG_DEBUG ("Args: %s", args);
 
 	// Check if args is valid JSON before parsing

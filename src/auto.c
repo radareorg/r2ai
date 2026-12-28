@@ -177,7 +177,7 @@ R_IPI char *r2ai_auto_query(RCorePluginSession *cps, const char *query) {
 	return input;
 }
 
-static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet) {
+static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet, bool *cancelled) {
 	R2AI_State *state = cps->data;
 	R2AI_Message *assistant = r_list_last (messages);
 	// A nested r2ai command could reset the history being iterated.
@@ -195,6 +195,9 @@ static bool run_tools(RCorePluginSession *cps, RList *messages, bool quiet) {
 				record_command (assistant, call, &result);
 			}
 			interrupted = !strcmp (r_str_get (result.output), "R2AI_SIGINT");
+			if (interrupted && !strcmp (call->name, "ask_user")) {
+				*cancelled = true;
+			}
 		}
 		const char *output = interrupted? "<user interrupted>": r_str_get_fail (result.output, "<no output>");
 		char *hint = result.comment? r_str_newf ("HINT: %s\n%s", result.comment, output): NULL;
@@ -237,9 +240,13 @@ R_API bool process_messages(RCorePluginSession *cps, RList *messages, const char
 			print_assistant_response (core, message, quiet);
 		}
 		r2ai_msgs_add (messages, message);
-		bool interrupted = !done && !run_tools (cps, messages, quiet);
+		bool cancelled = false;
+		bool interrupted = !done && !run_tools (cps, messages, quiet, &cancelled);
 		r2ai_print_run_end (cps, response->usage, quiet);
 		r2ai_chat_response_free (response);
+		if (cancelled) {
+			return false;
+		}
 		if (interrupted) {
 			return handle_final_response_attempt (cps, messages, args.system_prompt, quiet);
 		}

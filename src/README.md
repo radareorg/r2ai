@@ -158,6 +158,7 @@ These can be set with `r2ai -e <keyname>=<value>`
 | r2ai.wizard      | Auto-start the setup wizard on the first interactive chat session |
 | r2ai.history     | Keep direct queries (`r2ai [query]`, `r2ai -d`, `r2ai -i`) in the conversation context instead of sending each one alone. Inspect it with `r2ai -L`, reset it with `r2ai -R` (default: false) |
 | r2ai.auto.max_runs | Maximum model requests per auto-mode or async tool loop. Defaults to 500. Set a higher limit with `r2ai -e auto.max_runs=1000`. |
+| r2ai.auto.ask | Offer `ask_user` in interactive auto mode (default true). Disable with `r2ai -e auto.ask=false`. Answer yes/no, a number, comma-separated numbers or text. Use `/skip` or `/cancel`. Answers go to the provider. YOLO never supplies an answer. |
 | r2ai.auto.query | Enable auto mode for bare `r2ai <question>` commands. Defaults to `false`. |
 | r2ai.auto.init_commands | Collect session context when auto mode starts. The default `i` reads binary metadata. Custom commands use the configured approval policy. Use an empty value to skip initialization. |
 | r2ai.auto.trace | Log request mode, tool names, call and result counts, and approval outcomes. The trace omits prompts, command arguments, output, and credentials. Defaults to `false`. |
@@ -234,7 +235,7 @@ Set `r2ai.async=true` and register the tools your frontend provides with `r2ai -
 ]
 ```
 
-The setting replaces the frontend tool list for new tasks. Use `[]` or an empty value to clear it. Names must be unique and may use up to 64 ASCII letters, digits, underscores, and hyphens. The names `r2cmd` and `execute_js` are reserved. A bare async query uses the frontend tools. Async auto mode (`r2ai -a` or `r2ai.auto.query=true`) adds the built-in tools alongside them. Synchronous requests ignore this setting.
+The setting replaces the frontend tool list for new tasks. Use `[]` or an empty value to clear it. Names must be unique and may use up to 64 ASCII letters, digits, underscores, and hyphens. The names `r2cmd`, `execute_js` and `ask_user` are reserved. A bare async query uses the frontend tools. Async auto mode (`r2ai -a` or `r2ai.auto.query=true`) adds the built-in tools alongside them. Synchronous requests ignore this setting.
 
 1. Submit a query and record its task ID.
 2. Poll `r2ai -sj`. When the task's `state` is `wait-frontend`, read `pending_tool`, parse the JSON-encoded string in `pending_tool_args`, and record `pending_tool_sequence`. The entry also includes the provider's `pending_tool_call_id`.

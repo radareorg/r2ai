@@ -303,6 +303,7 @@ int main(int argc, const char **argv) {
 		r2ai_repl (&cps);
 	} else {
 		// One-shot commands must finish before the core is destroyed.
+		r_config_set_b (core->config, "r2ai.auto.ask", false);
 		r_config_set_b (core->config, "r2ai.async", false);
 		char *prompt = opt.ind < argc? r_str_array_join (argv + opt.ind, argc - opt.ind, " "): NULL;
 		if (decompile) {

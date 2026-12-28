@@ -35,6 +35,29 @@ R_IPI const R2AI_Tool *r2ai_r2cmd_tool(void);
 #define R2AI_GEMINI_DEFAULT_MODEL "gemini-3.5-flash-lite"
 #define R2AI_GEMINI_PART "gemini_part"
 
+R_IPI RList *r2ai_builtin_tools(RCore *core, R2AI_State *state, bool interactive);
+
+#define R2AI_INVALID_QUESTIONS "Expected 1-5 questions of type confirm, text, select or multi. Use 2-12 distinct options for select/multi only."
+typedef struct {
+	const char *title, *text;
+	const char *labels[12], *details[12];
+	int count, recommended;
+	bool multi, confirm;
+} R2AIQuestion;
+
+typedef struct {
+	char *args;
+	RJson *root;
+	R2AIQuestion items[5];
+	int index, count;
+	PJ *answers;
+} R2AIQuestions;
+
+R_IPI R2AIQuestions *r2ai_questions_new(const char *args);
+R_IPI void r2ai_questions_free(R2AIQuestions *qs);
+R_IPI char *r2ai_question_display(const R2AIQuestions *qs, int cursor, unsigned checked);
+R_IPI bool r2ai_question_answer(R2AIQuestions *qs, const char *input, unsigned mask, char **result);
+
 /* Async task subsystem (see ASYNC.md) */
 typedef enum {
 	R2AI_TASK_PENDING = 0,

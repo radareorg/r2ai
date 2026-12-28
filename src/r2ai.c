@@ -936,6 +936,8 @@ R_IPI bool r2ai_init(RCorePluginSession *cps) {
 	r_config_desc (core->config, "r2ai.http.headers", "Extra HTTP headers ('\\n' separated 'Name: value'; defaults to R2AI_HEADERS env)");
 	r_config_set_b (core->config, "r2ai.auto.raw", false);
 	r_config_desc (core->config, "r2ai.auto.raw", "Use prompt engineering for tool calling instead of native API support (true/false)");
+	r_config_set_b (core->config, "r2ai.auto.ask", true);
+	r_config_desc (core->config, "r2ai.auto.ask", "Allow ask_user to pause interactive chats for decisions");
 	r_config_set_b (core->config, "r2ai.auto.usejs", true);
 	r_config_desc (core->config, "r2ai.auto.usejs", "Enable/disable the execute_js tool for auto mode (true/false)");
 	r_config_set_b (core->config, "r2ai.auto.slim", true);

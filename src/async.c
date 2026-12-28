@@ -560,7 +560,7 @@ static R2AITask *task_new(RCorePluginSession *cps, R2AITaskKind kind, const char
 	t->model = strdup (r2ai_model (core->config, t->provider));
 	t->max_runs = r_config_get_i (core->config, "r2ai.auto.max_runs");
 	if (auto_mode || command_tool) {
-		RList *tools = r2ai_get_tools (core, cps->data);
+		RList *tools = r2ai_builtin_tools (core, cps->data, false);
 		if (auto_mode) {
 			t->tools = tools? r_list_clone (tools, NULL): NULL;
 		} else {
